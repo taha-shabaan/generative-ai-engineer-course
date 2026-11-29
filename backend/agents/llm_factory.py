@@ -173,7 +173,24 @@ def stream_chat_completion(
             messages.append(HumanMessage(content=item.get('content', '')))
         elif item.get('role') == 'assistant':
             messages.append(AIMessage(content=item.get('content', '')))
-    messages.append(HumanMessage(content=message))
+
+    image_blocks: list[dict[str, Any]] = []
+    for att_id in attachment_ids or []:
+        attachment = multimodal.get_uploaded_attachment(att_id)
+        if attachment and str(attachment.get('mime_type', '')).startswith('image/') and attachment.get('url'):
+            image_blocks.append({'type': 'image_url', 'image_url': {'url': attachment['url']}})
+
+    if image_blocks:
+        messages.append(
+            HumanMessage(
+                content=[
+                    {'type': 'text', 'text': message},
+                    *image_blocks,
+                ]
+            )
+        )
+    else:
+        messages.append(HumanMessage(content=message))
 
     for chunk in llm.stream(messages):
         delta = _extract_chunk_text(chunk)

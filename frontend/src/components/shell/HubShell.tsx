@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
   AudioLines,
+  Camera,
   FileText,
   Globe,
   Lock,
   LogIn,
   LogOut,
+  MapPin,
   Menu,
   Moon,
   PanelRightClose,
@@ -29,10 +31,11 @@ import { streamChatTurn } from '../../api/chat';
 import { ApiError } from '../../api/client';
 import { fetchModels, refreshLocalModels } from '../../api/models';
 import { deleteThread, fetchThreads, updateThread } from '../../api/threads';
+import { uploadAttachment, transcribeVoiceAudio } from '../../api/uploads';
 import { getAgentMeta, SPECIALIZED_AGENTS } from '../../config/agents';
 import { envConfig } from '../../config/env';
 import { getHubTheme } from '../../styles/themes';
-import type { ModelsCatalog, TurnDto } from '../../types/api';
+import type { ModelsCatalog, TurnDto, UploadResponseDto } from '../../types/api';
 import type {
   AgentId,
   Artifact,
@@ -90,9 +93,19 @@ export function HubShell() {
   });
   const [isVoiceSheetOpen, setIsVoiceSheetOpen] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [geoLocation, setGeoLocation] = useState<{ latitude: number; longitude: number } | null>(
+    null,
+  );
+  const [pendingAttachments, setPendingAttachments] = useState<UploadResponseDto[]>([]);
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [multimodalNotice, setMultimodalNotice] = useState<string | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isAuthBusy, setIsAuthBusy] = useState(false);
   const searchMountedRef = useRef(false);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
 
   const theme = getHubTheme(themeMode);
   const activeThread = threads.find((thread) => thread.id === activeThreadId) ?? null;
@@ -346,9 +359,115 @@ export function HubShell() {
     artifacts: turn.artifacts,
   });
 
+  const handleRequestGeolocation = () => {
+    if (geoLocation) {
+      setGeoLocation(null);
+      setMultimodalNotice(null);
+      return;
+    }
+    if (!navigator.geolocation?.getCurrentPosition) {
+      setMultimodalNotice('Geolocation is not supported in this browser.');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        setGeoLocation({
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+        });
+        setMultimodalNotice(null);
+      },
+      (err) => {
+        setMultimodalNotice(err.message || 'Location permission denied.');
+      },
+    );
+  };
+
+  const handleImageFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) {
+      return;
+    }
+    setIsUploadingImage(true);
+    setMultimodalNotice(null);
+    try {
+      const uploaded = await uploadAttachment(file);
+      setPendingAttachments((prev) => [...prev, uploaded]);
+    } catch (err) {
+      setMultimodalNotice(err instanceof Error ? err.message : 'Image upload failed.');
+    } finally {
+      setIsUploadingImage(false);
+    }
+  };
+
+  const handleToggleListening = async () => {
+    if (isListening) {
+      if (mediaRecorderRef.current) {
+        mediaRecorderRef.current.stop();
+        mediaRecorderRef.current = null;
+      }
+      setIsListening(false);
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setIsListening(true);
+      return;
+    }
+
+    setMultimodalNotice(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+      const recorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (event: BlobEvent) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        for (const track of mediaStreamRef.current?.getTracks() ?? []) {
+          track.stop();
+        }
+        mediaStreamRef.current = null;
+        const audioBlob = new Blob(audioChunksRef.current, {
+          type: recorder.mimeType || 'audio/webm',
+        });
+        audioChunksRef.current = [];
+        if (audioBlob.size === 0) {
+          return;
+        }
+        void transcribeVoiceAudio(audioBlob)
+          .then((result) => {
+            if (result.transcript) {
+              setDraftPrompt(result.transcript);
+            }
+          })
+          .catch((err) => {
+            setMultimodalNotice(
+              err instanceof Error ? err.message : 'Voice transcription failed.',
+            );
+          });
+      };
+
+      recorder.start();
+      setIsListening(true);
+    } catch (err) {
+      setIsListening(false);
+      setMultimodalNotice(err instanceof Error ? err.message : 'Microphone access denied.');
+    }
+  };
+
   const handleSendMessage = async () => {
     const trimmed = draftPrompt.trim();
-    if (!trimmed || isStreaming || compatibilityIssue || !activeModel) {
+    const attachmentIds = pendingAttachments.map((att) => att.id);
+    const effectiveMessage = trimmed || (attachmentIds.length > 0 ? 'Analyze this meal photo' : '');
+    if (!effectiveMessage || isStreaming || compatibilityIssue || !activeModel) {
       return;
     }
 
@@ -360,7 +479,7 @@ export function HubShell() {
     const userMessage: ChatMessage = {
       id: `temp_user_${Date.now()}`,
       role: 'user',
-      content: trimmed,
+      content: effectiveMessage,
       timestamp: nowIso,
     };
     const placeholderAssistant: ChatMessage = {
@@ -371,13 +490,14 @@ export function HubShell() {
     };
 
     setDraftPrompt('');
+    setPendingAttachments([]);
     setThreadActionError(null);
     setIsStreaming(true);
 
     if (isNewThread) {
       const optimisticThread: ThreadRecord = {
         id: currentThreadId,
-        title: trimmed.slice(0, 48) || 'New chat',
+        title: effectiveMessage.slice(0, 48) || 'New chat',
         isTitleCustom: false,
         agentId: activeAgentId,
         ownerType: identity?.ownerType ?? 'public',
@@ -408,12 +528,14 @@ export function HubShell() {
         thread_id: isNewThread ? undefined : currentThreadId,
         agent_id: currentAgent.id,
         model_id: activeModel.id,
-        message: trimmed,
+        message: effectiveMessage,
         toggles: {
           web_search: toggles.webSearch,
           rag: toggles.rag,
           voice_auto_speak: toggles.voiceAutoSpeak,
         },
+        attachment_ids: attachmentIds.length > 0 ? attachmentIds : undefined,
+        location: currentAgent.id === 'weather' && geoLocation ? geoLocation : undefined,
       });
 
       for await (const event of stream) {
@@ -477,6 +599,16 @@ export function HubShell() {
           );
         } else if (event.type === 'turn.completed') {
           const completedMsg = mapTurnDtoToMessage(event.turn);
+          if (
+            toggles.voiceAutoSpeak &&
+            completedMsg.content.trim() &&
+            typeof window !== 'undefined' &&
+            'speechSynthesis' in window &&
+            typeof SpeechSynthesisUtterance !== 'undefined'
+          ) {
+            window.speechSynthesis.cancel();
+            window.speechSynthesis.speak(new SpeechSynthesisUtterance(completedMsg.content));
+          }
           const completedThreadId = event.thread_id;
           setThreads((prev) =>
             prev.map((thread) => {
@@ -835,6 +967,69 @@ export function HubShell() {
               </div>
             )}
 
+            {((currentAgent.id === 'weather' && geoLocation) ||
+              pendingAttachments.length > 0 ||
+              multimodalNotice) && (
+              <div className="mb-2 flex flex-wrap items-center gap-2 px-2">
+                {currentAgent.id === 'weather' && geoLocation && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                      theme.isDark
+                        ? 'border-sky-500/30 bg-sky-500/15 text-sky-200'
+                        : 'border-sky-300 bg-sky-50 text-sky-800'
+                    }`}
+                  >
+                    <MapPin className="h-3 w-3" />
+                    <span>
+                      GPS: {geoLocation.latitude.toFixed(2)}, {geoLocation.longitude.toFixed(2)}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Clear GPS location"
+                      onClick={() => setGeoLocation(null)}
+                      className="ml-0.5 rounded-full hover:opacity-80"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                )}
+                {pendingAttachments.map((att) => (
+                  <span
+                    key={att.id}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-medium ${
+                      theme.isDark
+                        ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-200'
+                        : 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                    }`}
+                  >
+                    {att.url && (
+                      <img
+                        src={att.url}
+                        alt={att.filename}
+                        className="h-5 w-5 rounded-full object-cover"
+                      />
+                    )}
+                    <span className="max-w-[140px] truncate">{att.filename}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${att.filename}`}
+                      onClick={() =>
+                        setPendingAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                      }
+                      className="ml-0.5 rounded-full hover:opacity-80"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+                {multimodalNotice && (
+                  <span className="text-[11px] text-amber-400" role="status">
+                    {multimodalNotice}
+                  </span>
+                )}
+              </div>
+            )}
+
             <textarea
               rows={2}
               value={draftPrompt}
@@ -912,6 +1107,46 @@ export function HubShell() {
                   )}
                   <span className="hidden md:inline">Speak</span>
                 </button>
+
+                {currentAgent.id === 'weather' && (
+                  <button
+                    type="button"
+                    aria-label="Use browser GPS location"
+                    aria-pressed={Boolean(geoLocation)}
+                    onClick={handleRequestGeolocation}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition ${
+                      geoLocation ? 'bg-sky-600 text-white' : theme.pillIdle
+                    }`}
+                  >
+                    <MapPin className="h-3.5 w-3.5" />
+                    <span className="hidden md:inline">GPS</span>
+                  </button>
+                )}
+
+                {currentAgent.id === 'food' && (
+                  <>
+                    <input
+                      ref={imageInputRef}
+                      type="file"
+                      accept="image/*"
+                      aria-label="Upload meal image"
+                      className="hidden"
+                      onChange={(e) => void handleImageFileChange(e)}
+                    />
+                    <button
+                      type="button"
+                      aria-label="Attach meal photo"
+                      disabled={isUploadingImage}
+                      onClick={() => imageInputRef.current?.click()}
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition disabled:opacity-50 ${theme.pillIdle}`}
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                      <span className="hidden md:inline">
+                        {isUploadingImage ? 'Uploading…' : 'Photo'}
+                      </span>
+                    </button>
+                  </>
+                )}
               </div>
               <div className="relative flex shrink-0 items-center gap-1.5">
                 {isVoiceSheetOpen && (
@@ -924,7 +1159,7 @@ export function HubShell() {
                       'Check weather in Cairo today',
                       'Explain this in 2 bullets',
                     ]}
-                    onToggleListening={() => setIsListening((prev) => !prev)}
+                    onToggleListening={() => void handleToggleListening()}
                     onToggleAutoSpeak={() =>
                       setToggles((prev) => ({
                         ...prev,
@@ -962,7 +1197,11 @@ export function HubShell() {
                   type="button"
                   aria-label="Send message"
                   onClick={() => void handleSendMessage()}
-                  disabled={!draftPrompt.trim() || Boolean(compatibilityIssue) || isStreaming}
+                  disabled={
+                    (!draftPrompt.trim() && pendingAttachments.length === 0) ||
+                    Boolean(compatibilityIssue) ||
+                    isStreaming
+                  }
                   className={`flex h-8 w-8 items-center justify-center rounded-full transition disabled:opacity-40 ${theme.sendBtn}`}
                 >
                   <ArrowUp className="h-4 w-4" />

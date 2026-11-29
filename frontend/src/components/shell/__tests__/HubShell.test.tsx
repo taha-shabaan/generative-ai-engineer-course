@@ -843,4 +843,234 @@ describe('HubShell', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close voice panel' }));
     expect(screen.queryByTestId('live-voice-waveform')).not.toBeInTheDocument();
   });
+
+  it('captures browser geolocation for Weather (01) and sends location in POST /api/chat', async () => {
+    const getCurrentPositionMock = vi.fn((success: PositionCallback) => {
+      success({
+        coords: {
+          latitude: 30.0444,
+          longitude: 31.2357,
+          accuracy: 10,
+          altitude: null,
+          altitudeAccuracy: null,
+          heading: null,
+          speed: null,
+          toJSON: () => ({}),
+        },
+        timestamp: Date.now(),
+        toJSON: () => ({}),
+      });
+    });
+    Object.defineProperty(navigator, 'geolocation', {
+      configurable: true,
+      value: { getCurrentPosition: getCurrentPositionMock },
+    });
+
+    const sseBody =
+      'data: {"type":"turn.started","thread_id":"t_geo_1","turn_id":"turn_u1","id_correlation":"cor_geo"}\n\n' +
+      'data: {"type":"token.delta","delta":"Cairo is 27C and sunny."}\n\n' +
+      'data: {"type":"turn.completed","thread_id":"t_geo_1","turn":{"id":"turn_a1","role":"assistant","content":"Cairo is 27C and sunny.","created_at":"2026-11-29T15:00:00Z","model_id":"gemini-2.5-flash","model_name":"Gemini 2.5 Flash","model_tier":"cloud","latency_ms":100}}\n\n' +
+      'data: [DONE]\n\n';
+
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/models')) return Promise.resolve(jsonResponse(DEFAULT_MODELS_PAYLOAD));
+      if (url.includes('/api/auth/me')) {
+        return Promise.resolve(jsonResponse({ owner_type: 'public', owner_id: 'vis_geo', quota: null }));
+      }
+      if (url.includes('/api/threads')) return Promise.resolve(jsonResponse({ threads: [] }));
+      if (url.includes('/api/chat')) {
+        return Promise.resolve(
+          new Response(sseBody, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+        );
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<HubShell />);
+
+    const plusBtn = await screen.findByRole('button', { name: /Choose Specialized Agent/i });
+    fireEvent.click(plusBtn);
+    fireEvent.click(screen.getByText(/01 · Weather/i));
+
+    const gpsBtn = screen.getByRole('button', { name: /Use browser GPS location/i });
+    fireEvent.click(gpsBtn);
+
+    expect(getCurrentPositionMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/30\.04, 31\.24/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Message input'), {
+      target: { value: 'Forecast near me' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Cairo is 27C and sunny.')).toBeInTheDocument();
+    });
+
+    const chatCall = fetchMock.mock.calls.find(([u]) => String(u).includes('/api/chat'));
+    const chatPayload = JSON.parse(String((chatCall?.[1] as RequestInit).body));
+    expect(chatPayload.location).toEqual({ latitude: 30.0444, longitude: 31.2357 });
+  });
+
+  it('uploads a meal image for Food Vision (04), shows preview chip, and sends attachment_ids in POST /api/chat', async () => {
+    const sseBody =
+      'data: {"type":"turn.started","thread_id":"t_food_1","turn_id":"turn_u1","id_correlation":"cor_food"}\n\n' +
+      'data: {"type":"token.delta","delta":"Estimated 410 kcal for salad."}\n\n' +
+      'data: {"type":"turn.completed","thread_id":"t_food_1","turn":{"id":"turn_a1","role":"assistant","content":"Estimated 410 kcal for salad.","created_at":"2026-11-29T15:00:00Z","model_id":"gemini-2.5-flash","model_name":"Gemini 2.5 Flash","model_tier":"cloud","latency_ms":110}}\n\n' +
+      'data: [DONE]\n\n';
+
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/models')) return Promise.resolve(jsonResponse(DEFAULT_MODELS_PAYLOAD));
+      if (url.includes('/api/auth/me')) {
+        return Promise.resolve(jsonResponse({ owner_type: 'public', owner_id: 'vis_food', quota: null }));
+      }
+      if (url.includes('/api/threads')) return Promise.resolve(jsonResponse({ threads: [] }));
+      if (url.includes('/api/upload')) {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              id: 'att_food_1',
+              filename: 'salad.png',
+              mime_type: 'image/png',
+              size_bytes: 128,
+              url: 'data:image/png;base64,abc',
+            },
+            201,
+          ),
+        );
+      }
+      if (url.includes('/api/chat')) {
+        return Promise.resolve(
+          new Response(sseBody, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+        );
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<HubShell />);
+
+    const plusBtn = await screen.findByRole('button', { name: /Choose Specialized Agent/i });
+    fireEvent.click(plusBtn);
+    fireEvent.click(screen.getByText(/04 · Food Photo Vision/i));
+
+    const fileInput = screen.getByLabelText('Upload meal image') as HTMLInputElement;
+    const file = new File(['png-bytes'], 'salad.png', { type: 'image/png' });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(screen.getByText('salad.png')).toBeInTheDocument();
+    });
+    const previewImg = screen.getByAltText('salad.png') as HTMLImageElement;
+    expect(previewImg.src).toContain('data:image/png;base64,abc');
+
+    fireEvent.change(screen.getByLabelText('Message input'), {
+      target: { value: 'Estimate calories' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Estimated 410 kcal for salad.')).toBeInTheDocument();
+    });
+
+    const chatCall = fetchMock.mock.calls.find(([u]) => String(u).includes('/api/chat'));
+    const chatPayload = JSON.parse(String((chatCall?.[1] as RequestInit).body));
+    expect(chatPayload.attachment_ids).toEqual(['att_food_1']);
+    expect(screen.queryByText('salad.png')).not.toBeInTheDocument();
+  });
+
+  it('records browser audio via MediaRecorder, transcribes via POST /api/voice/transcribe, and speaks reply when Auto-Speak is ON', async () => {
+    const stopTrackMock = vi.fn();
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({
+          getTracks: () => [{ stop: stopTrackMock }],
+        }),
+      },
+    });
+
+    class MockMediaRecorder {
+      ondataavailable: ((event: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      mimeType = 'audio/webm';
+      start() {}
+      stop() {
+        this.ondataavailable?.({ data: new Blob(['audio-bytes'], { type: 'audio/webm' }) });
+        this.onstop?.();
+      }
+    }
+    vi.stubGlobal('MediaRecorder', MockMediaRecorder);
+
+    const speakMock = vi.fn();
+    const cancelMock = vi.fn();
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true,
+      value: { speak: speakMock, cancel: cancelMock },
+    });
+    class MockUtterance {
+      text: string;
+      constructor(text: string) {
+        this.text = text;
+      }
+    }
+    vi.stubGlobal('SpeechSynthesisUtterance', MockUtterance);
+
+    const sseBody =
+      'data: {"type":"turn.started","thread_id":"t_voice_1","turn_id":"turn_u1","id_correlation":"cor_v"}\n\n' +
+      'data: {"type":"token.delta","delta":"Alexandria is 24C and breezy."}\n\n' +
+      'data: {"type":"turn.completed","thread_id":"t_voice_1","turn":{"id":"turn_a1","role":"assistant","content":"Alexandria is 24C and breezy.","created_at":"2026-11-29T15:00:00Z","model_id":"gemini-2.5-flash","model_name":"Gemini 2.5 Flash","model_tier":"cloud","latency_ms":95}}\n\n' +
+      'data: [DONE]\n\n';
+
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/models')) return Promise.resolve(jsonResponse(DEFAULT_MODELS_PAYLOAD));
+      if (url.includes('/api/auth/me')) {
+        return Promise.resolve(jsonResponse({ owner_type: 'public', owner_id: 'vis_v', quota: null }));
+      }
+      if (url.includes('/api/threads')) return Promise.resolve(jsonResponse({ threads: [] }));
+      if (url.includes('/api/voice/transcribe')) {
+        return Promise.resolve(jsonResponse({ transcript: 'What is the weather in Alexandria?' }));
+      }
+      if (url.includes('/api/chat')) {
+        return Promise.resolve(
+          new Response(sseBody, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+        );
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<HubShell />);
+
+    const liveButton = await screen.findByRole('button', { name: /Live/i });
+    fireEvent.click(liveButton);
+    fireEvent.click(screen.getByRole('button', { name: /^Auto-Speak$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Listening/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Stop Listening/i })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Stop Listening/i }));
+
+    await waitFor(() => {
+      expect((screen.getByLabelText('Message input') as HTMLTextAreaElement).value).toBe(
+        'What is the weather in Alexandria?',
+      );
+    });
+    expect(stopTrackMock).toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Alexandria is 24C and breezy.')).toBeInTheDocument();
+    });
+    expect(speakMock).toHaveBeenCalledTimes(1);
+    expect((speakMock.mock.calls[0][0] as MockUtterance).text).toBe(
+      'Alexandria is 24C and breezy.',
+    );
+  });
 });

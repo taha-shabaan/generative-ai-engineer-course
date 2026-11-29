@@ -5,8 +5,11 @@ import uuid
 from django.db import connection, transaction
 from django.db.models import F, Q
 from django.http import StreamingHttpResponse
+from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+from agents import multimodal
 
 from agents.identity import (
     GUEST_THREADS_LIMIT,
@@ -704,6 +707,124 @@ class ChatView(APIView):
         response = StreamingHttpResponse(event_stream(), content_type='text/event-stream')
         response['Cache-Control'] = 'no-cache'
         response['X-Accel-Buffering'] = 'no'
+        response['X-Correlation-ID'] = correlation_id
+        attach_visitor_cookie(response, signed_cookie)
+        return response
+
+
+_ALLOWED_IMAGE_MIME_TYPES = {'image/jpeg', 'image/png', 'image/webp', 'image/gif'}
+_MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
+class UploadView(APIView):
+    """Handle multipart image uploads for Food Vision (04) and attachments."""
+
+    parser_classes = [MultiPartParser]
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        _, signed_cookie = resolve_or_create_visitor(request)
+
+        uploaded = request.FILES.get('file')
+        if uploaded is None:
+            return _error_response(
+                code='INVALID_UPLOAD',
+                message="Multipart field 'file' is required.",
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        mime_type = (uploaded.content_type or '').split(';')[0].strip().lower()
+        if mime_type not in _ALLOWED_IMAGE_MIME_TYPES:
+            return _error_response(
+                code='INVALID_UPLOAD',
+                message='Only JPEG, PNG, WebP, or GIF image uploads are supported.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        raw_bytes = uploaded.read()
+        if not raw_bytes or len(raw_bytes) > _MAX_IMAGE_UPLOAD_BYTES:
+            return _error_response(
+                code='INVALID_UPLOAD',
+                message='Uploaded image must be non-empty and under 10 MB.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        dto = multimodal.store_uploaded_image(
+            filename=uploaded.name or 'upload.png',
+            mime_type=mime_type,
+            raw_bytes=raw_bytes,
+        )
+        response = Response(dto, status=201)
+        response['X-Correlation-ID'] = correlation_id
+        attach_visitor_cookie(response, signed_cookie)
+        return response
+
+
+_MAX_AUDIO_UPLOAD_BYTES = 25 * 1024 * 1024
+
+
+class VoiceTranscribeView(APIView):
+    """Transcribe browser-captured audio via Groq/OpenAI Whisper (Agent 06)."""
+
+    parser_classes = [MultiPartParser]
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        _, signed_cookie = resolve_or_create_visitor(request)
+
+        audio_file = request.FILES.get('audio')
+        if audio_file is None:
+            return _error_response(
+                code='INVALID_AUDIO',
+                message="Multipart field 'audio' is required.",
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        raw_bytes = audio_file.read()
+        if not raw_bytes or len(raw_bytes) > _MAX_AUDIO_UPLOAD_BYTES:
+            return _error_response(
+                code='INVALID_AUDIO',
+                message='Audio recording must be non-empty and under 25 MB.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        mime_type = (audio_file.content_type or 'audio/webm').split(';')[0].strip().lower()
+        try:
+            result = multimodal.transcribe_audio(
+                audio_bytes=raw_bytes,
+                filename=audio_file.name or 'voice-input.webm',
+                mime_type=mime_type,
+            )
+        except multimodal.SttUnavailableError as exc:
+            return _error_response(
+                code='STT_UNAVAILABLE',
+                message=str(exc),
+                status=503,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+                error_class='degraded',
+            )
+        except Exception as exc:
+            return _error_response(
+                code='STT_PROVIDER_ERROR',
+                message=str(exc) or 'Speech-to-text transcription failed.',
+                status=502,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+                error_class='transient',
+            )
+
+        response = Response(result, status=200)
         response['X-Correlation-ID'] = correlation_id
         attach_visitor_cookie(response, signed_cookie)
         return response
