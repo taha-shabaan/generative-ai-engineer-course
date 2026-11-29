@@ -1,0 +1,227 @@
+import json
+from unittest.mock import patch
+
+from rest_framework.test import APITestCase
+
+from agents.models import HubUser, Thread, Turn
+
+
+class ChatEndpointTests(APITestCase):
+    def test_preflight_rejects_capability_mismatch_with_400_and_fallback(self):
+        with patch.dict(
+            'os.environ',
+            {
+                'GEMINI_API_KEY': 'test-gemini-key',
+                'GROQ_API_KEY': 'test-groq-key',
+            },
+            clear=False,
+        ):
+            response = self.client.post(
+                '/api/chat',
+                {
+                    'agent_id': 'food',
+                    'model_id': 'groq-llama-3.3-70b',
+                    'message': 'Analyze this meal photo',
+                    'toggles': {'web_search': False, 'rag': False, 'voice_auto_speak': False},
+                },
+                format='json',
+                HTTP_X_CORRELATION_ID='cor_cap_1',
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response['X-Correlation-ID'], 'cor_cap_1')
+        data = response.json()
+        self.assertEqual(data['code'], 'CAPABILITY_MISMATCH')
+        self.assertEqual(data['id_correlation'], 'cor_cap_1')
+        self.assertEqual(data['suggested_fallback_model_id'], 'gemini-2.5-flash')
+        self.assertEqual(Thread.objects.count(), 0)
+        self.assertEqual(Turn.objects.count(), 0)
+
+    def test_preflight_returns_503_local_runtime_offline_with_fallback(self):
+        with patch.dict(
+            'os.environ',
+            {'GEMINI_API_KEY': 'test-gemini-key', 'ENV_LOCAL_LLM_BASE_URL': ''},
+            clear=False,
+        ):
+            response = self.client.post(
+                '/api/chat',
+                {
+                    'agent_id': 'general',
+                    'model_id': 'ollama/qwen2.5:14b',
+                    'message': 'Hello local model',
+                    'toggles': {'web_search': False, 'rag': False, 'voice_auto_speak': False},
+                },
+                format='json',
+                HTTP_X_CORRELATION_ID='cor_offline_1',
+            )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response['X-Correlation-ID'], 'cor_offline_1')
+        data = response.json()
+        self.assertEqual(data['code'], 'LOCAL_RUNTIME_OFFLINE')
+        self.assertEqual(data['id_correlation'], 'cor_offline_1')
+        self.assertEqual(data['suggested_fallback_model_id'], 'gemini-2.5-flash')
+
+    def test_preflight_enforces_guest_sandbox_turn_and_thread_limits(self):
+        me = self.client.get('/api/auth/me')
+        visitor = HubUser.objects.get(visitor_id=me.json()['owner_id'])
+
+        # 1) Exceed 15 turns / 24h
+        visitor.turns_used_24h = 15
+        visitor.save(update_fields=['turns_used_24h'])
+        with patch.dict('os.environ', {'GEMINI_API_KEY': 'test-gemini-key'}, clear=False):
+            resp_turns = self.client.post(
+                '/api/chat',
+                {
+                    'agent_id': 'general',
+                    'model_id': 'gemini-2.5-flash',
+                    'message': 'One more turn',
+                    'toggles': {'web_search': False, 'rag': False, 'voice_auto_speak': False},
+                },
+                format='json',
+            )
+        self.assertEqual(resp_turns.status_code, 429)
+        self.assertEqual(resp_turns.json()['code'], 'RATE_LIMITED')
+
+        # 2) Exceed 5 active threads
+        visitor.turns_used_24h = 0
+        visitor.save(update_fields=['turns_used_24h'])
+        for i in range(5):
+            Thread.objects.create(owner=visitor, agent_id='general', title=f'Thread {i}')
+
+        with patch.dict('os.environ', {'GEMINI_API_KEY': 'test-gemini-key'}, clear=False):
+            resp_threads = self.client.post(
+                '/api/chat',
+                {
+                    'agent_id': 'general',
+                    'model_id': 'gemini-2.5-flash',
+                    'message': 'Sixth thread',
+                    'toggles': {'web_search': False, 'rag': False, 'voice_auto_speak': False},
+                },
+                format='json',
+            )
+        self.assertEqual(resp_threads.status_code, 429)
+        self.assertEqual(resp_threads.json()['code'], 'RATE_LIMITED')
+
+    def test_sse_streaming_persists_model_stamped_turn_and_refines_turn1_title(self):
+        stub_events = [
+            {'type': 'token.delta', 'delta': 'Here is '},
+            {'type': 'token.delta', 'delta': 'the Python script.'},
+            {
+                'type': 'artifact.ready',
+                'artifact': {
+                    'id': 'art_1',
+                    'kind': 'code',
+                    'title': 'main.py',
+                    'path': 'src/main.py',
+                    'language': 'python',
+                    'content': 'print("hello")',
+                },
+            },
+        ]
+
+        with (
+            patch.dict('os.environ', {'GEMINI_API_KEY': 'test-gemini-key'}, clear=False),
+            patch('agents.views.stream_chat_completion', return_value=iter(stub_events)),
+        ):
+            response = self.client.post(
+                '/api/chat',
+                {
+                    'agent_id': 'coding',
+                    'model_id': 'gemini-2.5-flash',
+                    'message': 'write a python script to parse csv files quickly',
+                    'toggles': {'web_search': False, 'rag': False, 'voice_auto_speak': False},
+                },
+                format='json',
+                HTTP_X_CORRELATION_ID='cor_sse_1',
+            )
+            raw_body = b''.join(response.streaming_content).decode('utf-8')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response['Content-Type'].startswith('text/event-stream'))
+        self.assertEqual(response['X-Correlation-ID'], 'cor_sse_1')
+        frames = [
+            json.loads(line[5:].strip())
+            for frame in raw_body.strip().split('\n\n')
+            for line in frame.split('\n')
+            if line.startswith('data:') and line[5:].strip() != '[DONE]'
+        ]
+
+        event_types = [f['type'] for f in frames]
+        self.assertEqual(
+            event_types,
+            ['turn.started', 'token.delta', 'token.delta', 'artifact.ready', 'turn.completed'],
+        )
+        self.assertEqual(frames[0]['id_correlation'], 'cor_sse_1')
+
+        completed = frames[-1]
+        self.assertEqual(completed['turn']['content'], 'Here is the Python script.')
+        self.assertEqual(completed['turn']['model_id'], 'gemini-2.5-flash')
+        self.assertEqual(completed['turn']['model_name'], 'Gemini 2.5 Flash')
+        self.assertEqual(completed['turn']['model_tier'], 'cloud')
+        self.assertGreaterEqual(completed['turn']['latency_ms'], 1)
+        self.assertEqual(len(completed['turn']['artifacts']), 1)
+        self.assertEqual(completed['refined_title'], 'Write a python script to parse')
+
+        thread = Thread.objects.get(thread_id=completed['thread_id'])
+        self.assertEqual(thread.title, 'Write a python script to parse')
+        self.assertEqual(thread.turns.count(), 2)
+        visitor = thread.owner
+        visitor.refresh_from_db()
+        self.assertEqual(visitor.turns_used_24h, 1)
+
+    def test_custom_title_is_preserved_on_turn1_and_midstream_error_emits_turn_failed(self):
+        me = self.client.get('/api/auth/me')
+        visitor = HubUser.objects.get(visitor_id=me.json()['owner_id'])
+        thread = Thread.objects.create(
+            owner=visitor,
+            agent_id='general',
+            title='My Custom Title',
+            is_title_custom=True,
+        )
+
+        with (
+            patch.dict('os.environ', {'GEMINI_API_KEY': 'test-gemini-key'}, clear=False),
+            patch(
+                'agents.views.stream_chat_completion',
+                return_value=iter([{'type': 'token.delta', 'delta': 'Hello!'}]),
+            ),
+        ):
+            resp_ok = self.client.post(
+                '/api/chat',
+                {
+                    'thread_id': str(thread.thread_id),
+                    'agent_id': 'general',
+                    'model_id': 'gemini-2.5-flash',
+                    'message': 'First message in custom thread',
+                    'toggles': {'web_search': False, 'rag': False, 'voice_auto_speak': False},
+                },
+                format='json',
+            )
+            raw_ok = b''.join(resp_ok.streaming_content).decode('utf-8')
+        thread.refresh_from_db()
+        self.assertEqual(thread.title, 'My Custom Title')
+        self.assertNotIn('refined_title', raw_ok)
+
+        def failing_stream(**kwargs):
+            yield {'type': 'token.delta', 'delta': 'Partial'}
+            raise RuntimeError('Upstream connection reset')
+
+        with (
+            patch.dict('os.environ', {'GEMINI_API_KEY': 'test-gemini-key'}, clear=False),
+            patch('agents.views.stream_chat_completion', side_effect=failing_stream),
+        ):
+            resp_err = self.client.post(
+                '/api/chat',
+                {
+                    'thread_id': str(thread.thread_id),
+                    'agent_id': 'general',
+                    'model_id': 'gemini-2.5-flash',
+                    'message': 'Second message',
+                    'toggles': {'web_search': False, 'rag': False, 'voice_auto_speak': False},
+                },
+                format='json',
+            )
+            raw_err = b''.join(resp_err.streaming_content).decode('utf-8')
+        self.assertIn('"type": "turn.failed"', raw_err)
+        self.assertIn('Upstream connection reset', raw_err)
