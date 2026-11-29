@@ -741,4 +741,106 @@ describe('HubShell', () => {
     expect(screen.getByRole('button', { name: /Sign in with Google/i })).toBeInTheDocument();
     expect(screen.queryByText('Merged Guest Thread')).not.toBeInTheDocument();
   });
+
+  it('submits active Capability Toggles (Web Search, RAG, Speak) in POST /api/chat', async () => {
+    const sseBody =
+      'data: {"type":"turn.started","thread_id":"t_cap_1","turn_id":"turn_u1","id_correlation":"cor_1"}\n\n' +
+      'data: {"type":"token.delta","delta":"Search + RAG reply"}\n\n' +
+      'data: {"type":"turn.completed","thread_id":"t_cap_1","turn":{"id":"turn_a1","role":"assistant","content":"Search + RAG reply","created_at":"2026-11-29T15:00:00Z","model_id":"gemini-2.5-flash","model_name":"Gemini 2.5 Flash","model_tier":"cloud","latency_ms":120}}\n\n' +
+      'data: [DONE]\n\n';
+
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/models')) return Promise.resolve(jsonResponse(DEFAULT_MODELS_PAYLOAD));
+      if (url.includes('/api/auth/me')) {
+        return Promise.resolve(
+          jsonResponse({ owner_type: 'public', owner_id: 'vis_cap', quota: null }),
+        );
+      }
+      if (url.includes('/api/threads')) return Promise.resolve(jsonResponse({ threads: [] }));
+      if (url.includes('/api/chat')) {
+        return Promise.resolve(
+          new Response(sseBody, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          }),
+        );
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<HubShell />);
+
+    const trigger = await screen.findByRole('button', {
+      name: /Select Cloud or Local LLM Model Profile/i,
+    });
+    await waitFor(() => {
+      expect(trigger).toHaveTextContent('Gemini 2.5 Flash');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Web Search/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^RAG$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Toggle spoken playback/i }));
+
+    const input = screen.getByLabelText('Message input');
+    fireEvent.change(input, { target: { value: 'Latest AI news' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Search + RAG reply')).toBeInTheDocument();
+    });
+
+    const chatCall = fetchMock.mock.calls.find(([u]) => String(u).includes('/api/chat'));
+    expect(chatCall).toBeDefined();
+    const chatPayload = JSON.parse(String((chatCall?.[1] as RequestInit).body));
+    expect(chatPayload.toggles).toEqual({
+      web_search: true,
+      rag: true,
+      voice_auto_speak: true,
+    });
+  });
+
+  it('opens Live Voice card, toggles Auto-Speak and Start Listening, loads sample prompt, and closes', async () => {
+    vi.stubGlobal(
+      'fetch',
+      createFetchStub({
+        owner_type: 'public',
+        owner_id: 'vis_voice',
+        quota: null,
+      }),
+    );
+
+    render(<HubShell />);
+
+    const liveButton = await screen.findByRole('button', { name: /Live/i });
+    fireEvent.click(liveButton);
+
+    expect(screen.getByText('AI Voice · Live Sample')).toBeInTheDocument();
+    const waveform = screen.getByTestId('live-voice-waveform');
+    expect(waveform.children).toHaveLength(12);
+
+    const sampleButtons = screen.getAllByTestId('live-voice-sample');
+    expect(sampleButtons).toHaveLength(3);
+
+    const autoSpeakBtn = screen.getByRole('button', { name: /^Auto-Speak$/i });
+    fireEvent.click(autoSpeakBtn);
+    expect(screen.getByRole('button', { name: /Auto-Speak ON/i })).toBeInTheDocument();
+
+    const listenBtn = screen.getByRole('button', { name: /Start Listening/i });
+    fireEvent.click(listenBtn);
+    expect(screen.getByText('Listening…')).toBeInTheDocument();
+
+    fireEvent.click(sampleButtons[1]);
+    expect(screen.queryByText('AI Voice · Live Sample')).not.toBeInTheDocument();
+    expect(screen.queryByText('Listening…')).not.toBeInTheDocument();
+    expect((screen.getByLabelText('Message input') as HTMLTextAreaElement).value).toBe(
+      'Check weather in Cairo today',
+    );
+
+    fireEvent.click(liveButton);
+    expect(screen.getByTestId('live-voice-waveform')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close voice panel' }));
+    expect(screen.queryByTestId('live-voice-waveform')).not.toBeInTheDocument();
+  });
 });

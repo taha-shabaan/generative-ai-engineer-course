@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
+  AudioLines,
+  FileText,
+  Globe,
   Lock,
   LogIn,
   LogOut,
@@ -11,6 +14,8 @@ import {
   Plus,
   ShieldCheck,
   Sun,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -32,6 +37,7 @@ import type {
   AgentId,
   Artifact,
   ChatMessage,
+  ComposerToggles,
   LocalRuntimeStatus,
   ModelProfile,
   RightPanelTab,
@@ -40,6 +46,7 @@ import type {
   VisitorIdentity,
 } from '../../types/domain';
 import { ChatMessageList } from '../chat/ChatMessageList';
+import { LiveVoiceCard } from '../chat/LiveVoiceCard';
 import { GuardrailBanner, getCompatibilityIssue } from '../models/GuardrailBanner';
 import { ModelPickerDropdown } from '../models/ModelPickerDropdown';
 import { SidebarThreadList } from '../sidebar/SidebarThreadList';
@@ -76,6 +83,13 @@ export function HubShell() {
   const [isRightPanelOpen, setIsRightPanelOpen] = useState(false);
   const [activePanelTab, setActivePanelTab] = useState<RightPanelTab>('sheets');
   const [draftPrompt, setDraftPrompt] = useState('');
+  const [toggles, setToggles] = useState<ComposerToggles>({
+    webSearch: false,
+    rag: false,
+    voiceAutoSpeak: false,
+  });
+  const [isVoiceSheetOpen, setIsVoiceSheetOpen] = useState(false);
+  const [isListening, setIsListening] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isAuthBusy, setIsAuthBusy] = useState(false);
   const searchMountedRef = useRef(false);
@@ -396,9 +410,9 @@ export function HubShell() {
         model_id: activeModel.id,
         message: trimmed,
         toggles: {
-          web_search: false,
-          rag: false,
-          voice_auto_speak: false,
+          web_search: toggles.webSearch,
+          rag: toggles.rag,
+          voice_auto_speak: toggles.voiceAutoSpeak,
         },
       });
 
@@ -853,16 +867,107 @@ export function HubShell() {
                     />
                   )}
                 </button>
+
+                <button
+                  type="button"
+                  aria-pressed={toggles.webSearch}
+                  onClick={() =>
+                    setToggles((prev) => ({ ...prev, webSearch: !prev.webSearch }))
+                  }
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition ${
+                    toggles.webSearch ? 'bg-sky-600 text-white' : theme.pillIdle
+                  }`}
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  <span>Web Search</span>
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={toggles.rag}
+                  onClick={() => setToggles((prev) => ({ ...prev, rag: !prev.rag }))}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition ${
+                    toggles.rag ? 'bg-amber-600 text-white' : theme.pillIdle
+                  }`}
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>RAG</span>
+                </button>
+
+                <button
+                  type="button"
+                  aria-label="Toggle spoken playback on replies"
+                  aria-pressed={toggles.voiceAutoSpeak}
+                  onClick={() =>
+                    setToggles((prev) => ({ ...prev, voiceAutoSpeak: !prev.voiceAutoSpeak }))
+                  }
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition ${
+                    toggles.voiceAutoSpeak ? 'bg-violet-600 text-white' : theme.pillIdle
+                  }`}
+                >
+                  {toggles.voiceAutoSpeak ? (
+                    <Volume2 className="h-3.5 w-3.5" />
+                  ) : (
+                    <VolumeX className="h-3.5 w-3.5" />
+                  )}
+                  <span className="hidden md:inline">Speak</span>
+                </button>
               </div>
-              <button
-                type="button"
-                aria-label="Send message"
-                onClick={() => void handleSendMessage()}
-                disabled={!draftPrompt.trim() || Boolean(compatibilityIssue) || isStreaming}
-                className={`flex h-8 w-8 items-center justify-center rounded-full transition disabled:opacity-40 ${theme.sendBtn}`}
-              >
-                <ArrowUp className="h-4 w-4" />
-              </button>
+              <div className="relative flex shrink-0 items-center gap-1.5">
+                {isVoiceSheetOpen && (
+                  <LiveVoiceCard
+                    theme={theme}
+                    isListening={isListening}
+                    voiceAutoSpeak={toggles.voiceAutoSpeak}
+                    samplePrompts={[
+                      'Summarize my last 3 updates',
+                      'Check weather in Cairo today',
+                      'Explain this in 2 bullets',
+                    ]}
+                    onToggleListening={() => setIsListening((prev) => !prev)}
+                    onToggleAutoSpeak={() =>
+                      setToggles((prev) => ({
+                        ...prev,
+                        voiceAutoSpeak: !prev.voiceAutoSpeak,
+                      }))
+                    }
+                    onSelectSample={(sample) => {
+                      setDraftPrompt(sample);
+                      setIsListening(false);
+                      setIsVoiceSheetOpen(false);
+                    }}
+                    onClose={() => {
+                      setIsListening(false);
+                      setIsVoiceSheetOpen(false);
+                    }}
+                  />
+                )}
+
+                <button
+                  type="button"
+                  aria-expanded={isVoiceSheetOpen}
+                  onClick={() => setIsVoiceSheetOpen((prev) => !prev)}
+                  title="Open Gemini-style Live Voice & Sample view"
+                  className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition ${
+                    isVoiceSheetOpen || isListening
+                      ? 'bg-gradient-to-r from-violet-600 to-sky-500 text-white shadow-md'
+                      : theme.pillIdle
+                  }`}
+                >
+                  <AudioLines className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Live</span>
+                </button>
+
+                <button
+                  type="button"
+                  aria-label="Send message"
+                  onClick={() => void handleSendMessage()}
+                  disabled={!draftPrompt.trim() || Boolean(compatibilityIssue) || isStreaming}
+                  className={`flex h-8 w-8 items-center justify-center rounded-full transition disabled:opacity-40 ${theme.sendBtn}`}
+                >
+                  <ArrowUp className="h-4 w-4" />
+                </button>
+              </div>
             </div>
           </div>
         </div>

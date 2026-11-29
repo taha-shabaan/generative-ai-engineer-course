@@ -225,3 +225,140 @@ class ChatEndpointTests(APITestCase):
             raw_err = b''.join(resp_err.streaming_content).decode('utf-8')
         self.assertIn('"type": "turn.failed"', raw_err)
         self.assertIn('Upstream connection reset', raw_err)
+
+    def test_pre_llm_capability_toggles_execute_for_model_without_tool_calling(self):
+        captured_messages = []
+
+        class StubLlm:
+            def stream(self, messages):
+                captured_messages.extend(messages)
+                yield type('Chunk', (), {'content': 'Synthesized answer with web & RAG.'})()
+
+        stub_catalog = {
+            'cloud': [],
+            'local': [
+                {
+                    'id': 'ollama/deepseek-r1:8b',
+                    'name': 'deepseek-r1:8b',
+                    'provider': 'Ollama',
+                    'tier': 'local',
+                    'runtime': 'ollama',
+                    'available': True,
+                    'capabilities': {
+                        'tools': False,
+                        'vision': False,
+                        'fast': False,
+                        'reasoning': True,
+                    },
+                    'context_window': '32K',
+                }
+            ],
+            'local_runtime': {'status': 'online', 'engine': 'ollama', 'cached_at': '2026-11-29T14:30:00Z'},
+        }
+
+        with (
+            patch('agents.views.get_models_catalog', return_value=stub_catalog),
+            patch(
+                'agents.capabilities.search_web_context',
+                return_value=[{'title': 'AI Hub Docs', 'snippet': 'Pre-LLM search result 42'}],
+            ) as mock_web,
+            patch(
+                'agents.capabilities.retrieve_rag_context',
+                return_value=[{'source': 'architecture.pdf', 'content': 'RAG chunk alpha-9'}],
+            ) as mock_rag,
+            patch('agents.llm_factory.create_chat_model', return_value=StubLlm()),
+        ):
+            response = self.client.post(
+                '/api/chat',
+                {
+                    'agent_id': 'general',
+                    'model_id': 'ollama/deepseek-r1:8b',
+                    'message': 'Summarize the latest architecture updates',
+                    'toggles': {'web_search': True, 'rag': True, 'voice_auto_speak': True},
+                },
+                format='json',
+            )
+            raw_body = b''.join(response.streaming_content).decode('utf-8')
+
+        self.assertEqual(response.status_code, 200)
+        mock_web.assert_called_once()
+        mock_rag.assert_called_once()
+        system_content = captured_messages[0].content
+        self.assertIn('Pre-LLM search result 42', system_content)
+        self.assertIn('RAG chunk alpha-9', system_content)
+        self.assertIn('spoken', system_content.lower())
+        self.assertIn('Synthesized answer with web & RAG.', raw_body)
+
+    def test_food_vision_routes_to_selected_model_and_image_gen_routes_to_multimodal_provider(self):
+        class StubVisionLlm:
+            def stream(self, messages):
+                yield type('Chunk', (), {'content': 'Estimated 540 kcal, 32g protein.'})()
+
+        with (
+            patch.dict(
+                'os.environ',
+                {'GEMINI_API_KEY': 'test-gemini-key', 'GROQ_API_KEY': 'test-groq-key'},
+                clear=False,
+            ),
+            patch('agents.llm_factory.create_chat_model', return_value=StubVisionLlm()) as mock_llm,
+            patch('agents.multimodal.generate_image_for_prompt') as mock_image_gen,
+        ):
+            food_resp = self.client.post(
+                '/api/chat',
+                {
+                    'agent_id': 'food',
+                    'model_id': 'gemini-2.5-flash',
+                    'message': 'Estimate macros for grilled salmon and rice',
+                    'toggles': {'web_search': False, 'rag': False, 'voice_auto_speak': False},
+                },
+                format='json',
+            )
+            food_body = b''.join(food_resp.streaming_content).decode('utf-8')
+
+        self.assertEqual(food_resp.status_code, 200)
+        mock_llm.assert_called_once()
+        self.assertEqual(mock_llm.call_args[0][0]['id'], 'gemini-2.5-flash')
+        mock_image_gen.assert_not_called()
+        self.assertIn('Estimated 540 kcal, 32g protein.', food_body)
+
+        stub_image_result = {
+            'provider': 'openai',
+            'model': 'dall-e-3',
+            'summary': 'Generated studio product render via OpenAI DALL-E 3.',
+            'artifact': {
+                'id': 'img_1',
+                'kind': 'preview',
+                'title': 'generated-image.html',
+                'content': '<img src="https://example.com/studio.png" alt="Studio render" />',
+            },
+        }
+        with (
+            patch.dict(
+                'os.environ',
+                {'GROQ_API_KEY': 'test-groq-key', 'IMAGE_PROVIDER': 'openai'},
+                clear=False,
+            ),
+            patch('agents.llm_factory.create_chat_model') as mock_llm_img,
+            patch(
+                'agents.multimodal.generate_image_for_prompt',
+                return_value=stub_image_result,
+            ) as mock_image_gen_2,
+        ):
+            img_resp = self.client.post(
+                '/api/chat',
+                {
+                    'agent_id': 'image',
+                    'model_id': 'groq-llama-3.3-70b',
+                    'message': 'Minimalist espresso machine on travertine counter',
+                    'toggles': {'web_search': False, 'rag': False, 'voice_auto_speak': False},
+                },
+                format='json',
+            )
+            img_body = b''.join(img_resp.streaming_content).decode('utf-8')
+
+        self.assertEqual(img_resp.status_code, 200)
+        mock_llm_img.assert_not_called()
+        mock_image_gen_2.assert_called_once()
+        self.assertEqual(mock_image_gen_2.call_args.kwargs.get('provider'), 'openai')
+        self.assertIn('Generated studio product render via OpenAI DALL-E 3.', img_body)
+        self.assertIn('"type": "artifact.ready"', img_body)
