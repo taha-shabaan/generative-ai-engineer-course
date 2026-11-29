@@ -1,0 +1,11 @@
+langchain
+langchain-google-genai
+langchain-openai
+langgraph
+langgraph-checkpoint-postgres
+psycopg[binary]
+django
+djangorestframework
+django-cors-headers
+uvicorn
+python-dotenv

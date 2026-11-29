@@ -1,0 +1,2865 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>THROWAWAY PROTOTYPE — 9-Agent Hub Logic &amp; State Machine</title>
+  <style>
+    /* =========================================================================
+       1. DESIGN TOKENS & BASE RESET (Zero External Dependencies — Works Offline)
+       ========================================================================= */
+    :root {
+      --bg-page: #f1f5f9;
+      --bg-card: #ffffff;
+      --bg-subtle: #f8fafc;
+      --bg-code: #0f172a;
+      --border: #cbd5e1;
+      --border-soft: #e2e8f0;
+      --text-main: #0f172a;
+      --text-muted: #475569;
+      --text-faint: #64748b;
+
+      --amber-bg: #fffbeb;
+      --amber-border: #f59e0b;
+      --amber-text: #92400e;
+
+      --green-bg: #ecfdf5;
+      --green-border: #10b981;
+      --green-text: #065f46;
+
+      --red-bg: #fef2f2;
+      --red-border: #ef4444;
+      --red-text: #991b1b;
+
+      --crimson-bg: #881337;
+      --crimson-text: #fff1f2;
+
+      --blue-bg: #eff6ff;
+      --blue-border: #3b82f6;
+      --blue-text: #1e40af;
+
+      --purple-bg: #f5f3ff;
+      --purple-border: #8b5cf6;
+      --purple-text: #5b21b6;
+
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+      --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08);
+      --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-page);
+      color: var(--text-main);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, textarea {
+      font-family: inherit;
+      font-size: inherit;
+    }
+
+    /* =========================================================================
+       2. TOP THROWAWAY WARNING STRIP & DESIGN QUESTION HEADER
+       ========================================================================= */
+    .warning-banner {
+      background: linear-gradient(90deg, #1e293b 0%, #0f172a 60%, #451a03 100%);
+      color: #fef3c7;
+      border-bottom: 3px solid var(--amber-border);
+      padding: 10px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .warning-banner-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      font-size: 13px;
+    }
+
+    .warning-pill {
+      background: #f59e0b;
+      color: #0f172a;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+    }
+
+    .btn-reset-top {
+      background: #ef4444;
+      color: #ffffff;
+      border: 1px solid #fca5a5;
+      border-radius: var(--radius-sm);
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 0.1s ease, background 0.15s ease;
+    }
+
+    .btn-reset-top:hover {
+      background: #dc2626;
+    }
+
+    .btn-reset-top:active {
+      transform: scale(0.98);
+    }
+
+    .question-strip {
+      background: #ffffff;
+      border-bottom: 1px solid var(--border);
+      padding: 12px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 8px 14px;
+    }
+
+    .question-label {
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--blue-text);
+      background: var(--blue-bg);
+      border: 1px solid #bfdbfe;
+      padding: 2px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .question-text {
+      margin: 0;
+      font-size: 13.5px;
+      font-weight: 500;
+      color: #1e293b;
+      flex: 1;
+      min-width: 260px;
+    }
+
+    /* =========================================================================
+       3. RESPONSIVE 2-COLUMN WORKBENCH (55% LEFT / 45% RIGHT)
+       ========================================================================= */
+    .workbench {
+      display: grid;
+      grid-template-columns: minmax(0, 55%) minmax(0, 45%);
+      gap: 16px;
+      padding: 16px;
+      max-width: 1680px;
+      margin: 0 auto;
+      align-items: start;
+    }
+
+    @media (max-width: 1080px) {
+      .workbench {
+        grid-template-columns: 1fr;
+      }
+      .inspector-column {
+        position: static !important;
+        max-height: none !important;
+      }
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+    }
+
+    .card-header {
+      padding: 11px 14px;
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #1e293b;
+    }
+
+    .card-body {
+      padding: 14px;
+    }
+
+    /* =========================================================================
+       4. LEFT COLUMN: TABBED DRIVER PANEL
+       ========================================================================= */
+    .tabs-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 10px 12px;
+      background: #e2e8f0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .tab-btn {
+      background: #f8fafc;
+      color: #334155;
+      border: 1px solid #cbd5e1;
+      border-radius: var(--radius-sm);
+      padding: 7px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .tab-btn:hover {
+      background: #ffffff;
+      border-color: #94a3b8;
+    }
+
+    .tab-btn.active {
+      background: #0f172a;
+      color: #ffffff;
+      border-color: #0f172a;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .control-group {
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-md);
+      padding: 12px;
+      margin-bottom: 12px;
+      background: var(--bg-subtle);
+    }
+
+    .control-group:last-child {
+      margin-bottom: 0;
+    }
+
+    .group-title {
+      margin: 0 0 9px 0;
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #334155;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .group-sub {
+      font-size: 11px;
+      font-weight: 500;
+      text-transform: none;
+      letter-spacing: 0;
+      color: var(--text-faint);
+    }
+
+    .sub-row {
+      margin-bottom: 8px;
+    }
+
+    .sub-row:last-child {
+      margin-bottom: 0;
+    }
+
+    .sub-label {
+      display: block;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-muted);
+      margin-bottom: 5px;
+    }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+
+    .btn {
+      background: #ffffff;
+      color: #1e293b;
+      border: 1px solid #cbd5e1;
+      border-radius: var(--radius-sm);
+      padding: 7px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.14s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: #f8fafc;
+      border-color: #64748b;
+    }
+
+    .btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn.selected {
+      background: #0f172a;
+      color: #ffffff;
+      border-color: #0f172a;
+    }
+
+    .btn.selected-blue {
+      background: #1d4ed8;
+      color: #ffffff;
+      border-color: #1e40af;
+    }
+
+    .btn.selected-green {
+      background: #059669;
+      color: #ffffff;
+      border-color: #047857;
+    }
+
+    .btn.selected-purple {
+      background: #7c3aed;
+      color: #ffffff;
+      border-color: #6d28d9;
+    }
+
+    .btn.selected-amber {
+      background: #d97706;
+      color: #ffffff;
+      border-color: #b45309;
+    }
+
+    .btn-primary {
+      background: #2563eb;
+      color: #ffffff;
+      border-color: #1d4ed8;
+      font-weight: 700;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: #1d4ed8;
+      border-color: #1e40af;
+    }
+
+    .btn-warn {
+      background: #fffbeb;
+      color: #92400e;
+      border-color: #f59e0b;
+    }
+
+    .btn-warn:hover:not(:disabled) {
+      background: #fef3c7;
+    }
+
+    .btn-danger {
+      background: #fef2f2;
+      color: #991b1b;
+      border-color: #fca5a5;
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background: #fee2e2;
+    }
+
+    .btn-sm {
+      padding: 5px 9px;
+      font-size: 11.5px;
+    }
+
+    /* Toggle Switch Pill */
+    .toggle-btn {
+      justify-content: space-between;
+      min-width: 170px;
+      padding: 8px 11px;
+    }
+
+    .toggle-dot {
+      font-size: 10px;
+      font-weight: 800;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      color: #475569;
+    }
+
+    .toggle-btn.is-on {
+      background: #ecfdf5;
+      border-color: #10b981;
+      color: #065f46;
+    }
+
+    .toggle-btn.is-on .toggle-dot {
+      background: #10b981;
+      color: #ffffff;
+    }
+
+    /* Composer Prompt Box */
+    .prompt-row {
+      display: flex;
+      gap: 8px;
+      align-items: stretch;
+      margin-bottom: 9px;
+    }
+
+    .prompt-input {
+      flex: 1;
+      min-width: 0;
+      border: 1px solid #94a3b8;
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      background: #ffffff;
+      color: #0f172a;
+      font-size: 13px;
+    }
+
+    .prompt-input:focus {
+      outline: 2px solid #3b82f6;
+      outline-offset: 1px;
+      border-color: #2563eb;
+    }
+
+    /* Mini Thread Preview */
+    .thread-pills-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-bottom: 10px;
+    }
+
+    .thread-count-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      color: #475569;
+      cursor: pointer;
+    }
+
+    .thread-count-pill.active {
+      background: #0f172a;
+      color: #ffffff;
+      border-color: #0f172a;
+    }
+
+    .thread-count-pill .cnt {
+      display: inline-block;
+      margin-left: 4px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: rgba(100, 116, 139, 0.16);
+      font-family: var(--font-mono);
+      font-size: 10px;
+    }
+
+    .thread-count-pill.active .cnt {
+      background: rgba(255, 255, 255, 0.22);
+      color: #ffffff;
+    }
+
+    .mini-thread-box {
+      background: #ffffff;
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-md);
+      padding: 10px;
+      max-height: 215px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .msg-bubble {
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      font-size: 12.5px;
+      border: 1px solid transparent;
+    }
+
+    .msg-bubble.user {
+      background: #eff6ff;
+      border-color: #bfdbfe;
+      align-self: flex-end;
+      max-width: 90%;
+    }
+
+    .msg-bubble.assistant {
+      background: #f8fafc;
+      border-color: #e2e8f0;
+      align-self: flex-start;
+      max-width: 94%;
+    }
+
+    .msg-meta {
+      font-size: 10.5px;
+      color: var(--text-faint);
+      margin-bottom: 3px;
+      font-family: var(--font-mono);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .empty-thread {
+      text-align: center;
+      color: var(--text-faint);
+      font-size: 12px;
+      padding: 18px 8px;
+      font-style: italic;
+    }
+
+    /* =========================================================================
+       5. WALKTHROUGH TABS (TABS 2-6)
+       ========================================================================= */
+    .wt-intro {
+      background: var(--blue-bg);
+      border: 1px solid #bfdbfe;
+      border-radius: var(--radius-md);
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+
+    .wt-intro h3 {
+      margin: 0 0 4px 0;
+      font-size: 14px;
+      color: #1e3a8a;
+    }
+
+    .wt-intro p {
+      margin: 0 0 6px 0;
+      font-size: 12.5px;
+      color: #1e293b;
+    }
+
+    .wt-intro .wt-question {
+      margin: 0;
+      font-size: 12px;
+      font-weight: 700;
+      color: #1e40af;
+    }
+
+    .wt-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+      align-items: center;
+    }
+
+    .wt-steps-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .wt-step {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 10px 12px;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .wt-step:hover {
+      border-color: #3b82f6;
+      background: #f8fafc;
+    }
+
+    .wt-step.ran {
+      background: #f0fdf4;
+      border-color: #86efac;
+    }
+
+    .wt-step.current {
+      border: 2px solid #2563eb;
+      background: #eff6ff;
+      box-shadow: 0 2px 8px rgba(37, 99, 235, 0.14);
+    }
+
+    .wt-num {
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      color: #334155;
+      font-weight: 800;
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    .wt-step.ran .wt-num {
+      background: #10b981;
+      color: #ffffff;
+    }
+
+    .wt-step.current .wt-num {
+      background: #2563eb;
+      color: #ffffff;
+    }
+
+    .wt-step-body {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .wt-step-title {
+      font-weight: 700;
+      font-size: 13px;
+      color: #0f172a;
+      margin-bottom: 2px;
+    }
+
+    .wt-step-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .wt-verdict-box {
+      background: var(--amber-bg);
+      border: 2px solid var(--amber-border);
+      border-radius: var(--radius-md);
+      padding: 12px;
+    }
+
+    .wt-verdict-title {
+      font-size: 11.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--amber-text);
+      margin-bottom: 5px;
+    }
+
+    .wt-verdict-obs {
+      font-size: 12.5px;
+      color: #451a03;
+      margin: 0 0 6px 0;
+    }
+
+    .wt-verdict-prompt {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #78350f;
+      margin: 0;
+      padding-top: 6px;
+      border-top: 1px dashed #fbbf24;
+    }
+
+    /* =========================================================================
+       6. RIGHT COLUMN: STICKY STATE & TELEMETRY INSPECTOR
+       ========================================================================= */
+    .inspector-column {
+      position: sticky;
+      top: 12px;
+      max-height: calc(100vh - 24px);
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding-right: 2px;
+    }
+
+    .badges-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    @media (max-width: 560px) {
+      .badges-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .stat-tile {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-md);
+      padding: 9px 10px;
+    }
+
+    .stat-tile.span-2 {
+      grid-column: 1 / -1;
+    }
+
+    .stat-label {
+      font-size: 10.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-faint);
+      margin-bottom: 5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      border: 1px solid transparent;
+    }
+
+    .badge-idle { background: #e2e8f0; color: #334155; }
+    .badge-thinking { background: #dbeafe; color: #1d4ed8; border-color: #93c5fd; }
+    .badge-uploading { background: #ede9fe; color: #6d28d9; border-color: #c4b5fd; }
+    .badge-transcribing { background: #fef3c7; color: #b45309; border-color: #fcd34d; }
+    .badge-error { background: var(--crimson-bg); color: var(--crimson-text); }
+
+    .badge-public { background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
+    .badge-oauth { background: var(--green-bg); color: var(--green-text); border-color: #6ee7b7; }
+    .badge-sandbox { background: var(--purple-bg); color: var(--purple-text); border-color: #c4b5fd; }
+
+    .badge-conflict {
+      background: #fef08a;
+      color: #854d0e;
+      border: 1px solid #eab308;
+      animation: pulseBorder 1.5s infinite;
+    }
+
+    @keyframes pulseBorder {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(234, 179, 8, 0.35); }
+      50% { box-shadow: 0 0 0 4px rgba(234, 179, 8, 0.1); }
+    }
+
+    /* Rate Limit Progress Bar */
+    .rate-bar-track {
+      width: 100%;
+      height: 8px;
+      background: #e2e8f0;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 6px;
+    }
+
+    .rate-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.25s ease, background 0.25s ease;
+    }
+
+    .panel-subtabs {
+      display: flex;
+      gap: 6px;
+      margin-top: 7px;
+      flex-wrap: wrap;
+    }
+
+    .panel-subtab {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #334155;
+      cursor: pointer;
+    }
+
+    .panel-subtab.active {
+      background: #0f172a;
+      color: #ffffff;
+      border-color: #0f172a;
+    }
+
+    /* Live Edge-Case Alerts */
+    .alerts-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .alert-item {
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      font-size: 12px;
+      font-weight: 600;
+      border-left: 4px solid;
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+    }
+
+    .alert-warn {
+      background: #fffbeb;
+      border-color: #f59e0b;
+      color: #92400e;
+    }
+
+    .alert-danger {
+      background: #fef2f2;
+      border-color: #ef4444;
+      color: #991b1b;
+    }
+
+    .alert-info {
+      background: #eff6ff;
+      border-color: #3b82f6;
+      color: #1e40af;
+    }
+
+    .alert-ok {
+      background: #ecfdf5;
+      border-color: #10b981;
+      color: #065f46;
+    }
+
+    /* JSON Code Blocks */
+    pre.json-block {
+      margin: 0;
+      padding: 11px;
+      background: var(--bg-code);
+      color: #e2e8f0;
+      border-radius: var(--radius-md);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.45;
+      overflow-x: auto;
+      max-height: 250px;
+      white-space: pre;
+    }
+
+    /* Transition Log */
+    .log-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      max-height: 290px;
+      overflow-y: auto;
+    }
+
+    .log-entry {
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      background: var(--bg-subtle);
+      font-size: 11.5px;
+    }
+
+    .log-entry.race-ok {
+      background: #ecfdf5;
+      border-color: #10b981;
+    }
+
+    .log-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+
+    .log-action {
+      font-weight: 800;
+      font-family: var(--font-mono);
+      color: #0f172a;
+      font-size: 11.5px;
+    }
+
+    .log-time {
+      color: var(--text-faint);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+    }
+
+    .http-badge {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 800;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+
+    .http-200 { background: #10b981; color: #ffffff; }
+    .http-400 { background: #f59e0b; color: #0f172a; }
+    .http-401 { background: #ef4444; color: #ffffff; }
+    .http-429 { background: #dc2626; color: #ffffff; }
+    .http-500 { background: #881337; color: #fff1f2; }
+    .http-local { background: #64748b; color: #ffffff; }
+
+    .log-note {
+      font-size: 11.5px;
+      color: #334155;
+      margin-bottom: 4px;
+    }
+
+    .log-race-banner {
+      display: inline-block;
+      background: #059669;
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 10.5px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      margin-bottom: 4px;
+    }
+
+    .log-diffs {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: #475569;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 4px;
+      padding: 5px 7px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .diff-old { color: #b91c1c; }
+    .diff-new { color: #047857; font-weight: 700; }
+
+    details.raw-state-details summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #1e293b;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    details.raw-state-details summary::-webkit-details-marker {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- =========================================================================
+       TOP WARNING BANNER (THROWAWAY PROTOTYPE MARKER)
+       ========================================================================= -->
+  <header class="warning-banner">
+    <div class="warning-banner-left">
+      <span class="warning-pill">Logic Workbench</span>
+      <span>THROWAWAY PROTOTYPE (IN-MEMORY ONLY — DO NOT MERGE TO MAIN)</span>
+    </div>
+    <button type="button" class="btn-reset-top" id="btnResetAll">Reset All State</button>
+  </header>
+
+  <!-- EXACT DESIGN QUESTION STRIP -->
+  <section class="question-strip" aria-label="Design question being tested">
+    <span class="question-label">Design Question</span>
+    <p class="question-text">
+      Does our 9-Agent Hub state machine—switching specialized modes via '+', combining independent Voice/RAG/Web Search toggles, isolating separate threads per agent, resolving Right Panel ownership (Sheets/RAG/Code), and enforcing tiered public rate limits vs. Google OAuth—hold up under tricky edge cases?
+    </p>
+  </section>
+
+  <!-- =========================================================================
+       MAIN 2-COLUMN WORKBENCH
+       ========================================================================= -->
+  <main class="workbench">
+
+    <!-- LEFT COLUMN (55%): TABBED DRIVER PANEL -->
+    <section class="card" aria-label="State machine driver panel">
+      <nav class="tabs-bar" id="tabsBar" role="tablist">
+        <!-- Tabs rendered dynamically -->
+      </nav>
+      <div class="card-body" id="driverContent">
+        <!-- Active tab view rendered dynamically -->
+      </div>
+    </section>
+
+    <!-- RIGHT COLUMN (45%): ALWAYS-SURFACED STATE & TELEMETRY INSPECTOR -->
+    <aside class="inspector-column" aria-label="Live state and telemetry inspector">
+
+      <!-- 1. Visual State Badges Row -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">1. Live State Badges</h2>
+          <span id="stepCounterPill" class="badge badge-idle">Transitions: 0</span>
+        </div>
+        <div class="card-body">
+          <div class="badges-grid" id="stateBadgesGrid"></div>
+        </div>
+      </section>
+
+      <!-- 2. Live Edge-Case Alerts -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">2. Live Edge-Case Alerts</h2>
+          <span id="alertCountBadge" class="badge badge-idle">0 Active</span>
+        </div>
+        <div class="card-body">
+          <div class="alerts-list" id="edgeCaseAlerts"></div>
+        </div>
+      </section>
+
+      <!-- 3. Exact Next Flask Request Preview -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">3. Exact Next Flask Request Preview</h2>
+          <span class="badge badge-thinking">POST /api/chat</span>
+        </div>
+        <div class="card-body">
+          <pre class="json-block" id="flaskPayloadPreview"></pre>
+        </div>
+      </section>
+
+      <!-- 4. State Transition Log (Newest on Top) -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">4. State Transition Log (Newest First)</h2>
+          <button type="button" class="btn btn-sm" id="btnClearLog">Clear Log</button>
+        </div>
+        <div class="card-body">
+          <div class="log-list" id="transitionLogList"></div>
+        </div>
+      </section>
+
+      <!-- 5. Full Raw In-Memory State JSON -->
+      <section class="card">
+        <div class="card-body">
+          <details class="raw-state-details" open>
+            <summary>
+              <span>5. Full Raw In-Memory State JSON</span>
+              <span class="badge badge-idle">Click to toggle</span>
+            </summary>
+            <div style="margin-top: 10px;">
+              <pre class="json-block" id="rawStateJson"></pre>
+            </div>
+          </details>
+        </div>
+      </section>
+
+    </aside>
+  </main>
+
+  <script>
+    /* =========================================================================
+       9-AGENT HUB STATE MACHINE — PURE IN-MEMORY ENGINE (ZERO STORAGE / ZERO CDN)
+       ========================================================================= */
+
+    // -------------------------------------------------------------------------
+    // 1. AGENT CATALOG & METADATA
+    // -------------------------------------------------------------------------
+    const AGENTS = {
+      "01-weather": {
+        id: "01-weather",
+        short: "01 Weather",
+        label: "01 Weather (Safe)",
+        tier: "safe",
+        panel: null,
+        cost: 1,
+        samplePrompt: "What is the weather near my GPS right now?"
+      },
+      "02-email-report": {
+        id: "02-email-report",
+        short: "02 Email Report",
+        label: "02 Email Report (OAuth)",
+        tier: "oauth_only",
+        panel: null,
+        cost: 1,
+        samplePrompt: "Send Q4 sales spreadsheet summary to leadership@company.com"
+      },
+      "03-google-sheets": {
+        id: "03-google-sheets",
+        short: "03 Sheets",
+        label: "03 Private Sheets (OAuth + Panel)",
+        tier: "oauth_or_sandbox",
+        panel: "sheets",
+        cost: 1,
+        samplePrompt: "Read Row 12 from Budget_2026 and update Q4 target to $48,000"
+      },
+      "04-food-vision": {
+        id: "04-food-vision",
+        short: "04 Food Vision",
+        label: "04 Food Vision (Safe + Img)",
+        tier: "safe",
+        panel: null,
+        cost: 1,
+        samplePrompt: "Estimate calories, protein, and carbs in this meal photo"
+      },
+      "05-image-gen": {
+        id: "05-image-gen",
+        short: "05 Image Gen",
+        label: "05 Image Gen (OAuth/Sandbox)",
+        tier: "oauth_or_sandbox",
+        panel: null,
+        cost: 2, // Costs 2 credits in public/sandbox
+        samplePrompt: "Generate a clean LinkedIn banner for my 9-Agent AI Hub"
+      },
+      "09-coding": {
+        id: "09-coding",
+        short: "09 Coding",
+        label: "09 Coding (Safe + Panel)",
+        tier: "safe",
+        panel: "code",
+        cost: 1,
+        samplePrompt: "Write a Flask /api/chat route with flask-limiter and GPS validation"
+      }
+    };
+
+    const AGENT_IDS = Object.keys(AGENTS);
+
+    // -------------------------------------------------------------------------
+    // 2. INITIAL STATE FACTORY (PURE IN-MEMORY OBJECT — NO LOCALSTORAGE)
+    // -------------------------------------------------------------------------
+    let activeTimers = []; // Track in-flight timers so Reset All clears them cleanly
+
+    function clearPendingTimers() {
+      activeTimers.forEach((id) => clearTimeout(id));
+      activeTimers = [];
+    }
+
+    function createInitialState() {
+      return {
+        // Active UI tab ('freeplay' | 'wt1' | 'wt2' | 'wt3' | 'wt4' | 'wt5')
+        activeTab: "freeplay",
+
+        // Visitor & Security
+        authTier: "public_visitor", // 'public_visitor' | 'google_oauth' | 'demo_sandbox'
+        rateLimitMax: 5,
+        rateLimitRemaining: 5,
+        gpsLocation: { lat: 30.0444, lon: 31.2357 }, // or null when blocked
+
+        // '+' Specialized Agent Mode & Independent Toggles
+        activeAgentId: "01-weather",
+        toggles: {
+          voice_reply: false, // 06 Voice Reply ON/OFF
+          rag: false,         // 07 RAG Docs ON/OFF
+          web_search: false   // 08 Web Search ON/OFF
+        },
+
+        // Right Panel Ownership ('closed' | 'sheets' | 'rag_docs' | 'code')
+        rightPanel: "closed",
+        rightPanelConflict: false,
+        rightPanelManualChoice: null, // User sub-tab choice when conflict exists
+
+        // Dedicated Upload Endpoint Artifacts
+        ragDocs: [],        // [{ id: "doc_rag_01", name: "architecture.pdf" }]
+        attachments: [],    // [{ id: "img_food_01", name: "lunch_plate.jpg", uploadedInAgent: "04-food-vision" }]
+
+        // Request Lifecycle & Race Condition Tracking
+        requestStatus: "idle", // 'idle' | 'uploading' | 'transcribing' | 'thinking' | 'error'
+        inFlightRequest: null, // { requestId, targetAgentId, startedAt }
+        lastHttpStatus: null,
+        lastError: null,
+
+        // Editable Draft Message
+        draftMessage: AGENTS["01-weather"].samplePrompt,
+
+        // Strictly Isolated Threads per Specialized Agent
+        threads: {
+          "01-weather": [],
+          "02-email-report": [],
+          "03-google-sheets": [],
+          "04-food-vision": [],
+          "05-image-gen": [],
+          "09-coding": []
+        },
+
+        // Walkthrough Progress Tracking
+        walkthroughProgress: {
+          wt1: { completedSteps: [], lastStepIndex: null },
+          wt2: { completedSteps: [], lastStepIndex: null },
+          wt3: { completedSteps: [], lastStepIndex: null },
+          wt4: { completedSteps: [], lastStepIndex: null },
+          wt5: { completedSteps: [], lastStepIndex: null }
+        },
+
+        // Telemetry Log (Newest First)
+        transitionCount: 0,
+        transitionLog: []
+      };
+    }
+
+    let state = createInitialState();
+
+    // -------------------------------------------------------------------------
+    // 3. RIGHT PANEL RESOLUTION HELPER (DETECTS CODE/SHEETS + RAG COLLISIONS)
+    // -------------------------------------------------------------------------
+    function computeRightPanel(activeAgentId, ragOn, manualChoice) {
+      const agentPanel = AGENTS[activeAgentId].panel; // 'sheets' | 'code' | null
+      const wantsAgentPanel = Boolean(agentPanel);
+      const wantsRagPanel = Boolean(ragOn);
+
+      if (wantsAgentPanel && wantsRagPanel) {
+        // Explicit collision: both agent workspace and RAG docs claim the right panel
+        const validChoice =
+          manualChoice === agentPanel || manualChoice === "rag_docs"
+            ? manualChoice
+            : agentPanel;
+        return {
+          rightPanel: validChoice,
+          rightPanelConflict: true,
+          rightPanelManualChoice: validChoice
+        };
+      }
+
+      if (wantsAgentPanel) {
+        return {
+          rightPanel: agentPanel,
+          rightPanelConflict: false,
+          rightPanelManualChoice: null
+        };
+      }
+
+      if (wantsRagPanel) {
+        return {
+          rightPanel: "rag_docs",
+          rightPanelConflict: false,
+          rightPanelManualChoice: null
+        };
+      }
+
+      return {
+        rightPanel: "closed",
+        rightPanelConflict: false,
+        rightPanelManualChoice: null
+      };
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. DIFF ENGINE & TRANSITION LOGGER
+    // -------------------------------------------------------------------------
+    function snapshotComparable(s) {
+      return {
+        authTier: s.authTier,
+        rateLimit: `${s.rateLimitRemaining}/${s.rateLimitMax}`,
+        gpsLocation: s.gpsLocation ? `${s.gpsLocation.lat},${s.gpsLocation.lon}` : "null",
+        activeAgentId: s.activeAgentId,
+        "toggles.voice_reply": s.toggles.voice_reply,
+        "toggles.rag": s.toggles.rag,
+        "toggles.web_search": s.toggles.web_search,
+        rightPanel: s.rightPanel,
+        rightPanelConflict: s.rightPanelConflict,
+        ragDocs: s.ragDocs.map((d) => d.id).join(",") || "[]",
+        attachments: s.attachments.map((a) => a.id).join(",") || "[]",
+        requestStatus: s.requestStatus,
+        inFlightTarget: s.inFlightRequest ? s.inFlightRequest.targetAgentId : "none",
+        draftLength: s.draftMessage.length,
+        threadCounts: AGENT_IDS.map((id) => `${id.slice(0, 2)}:${s.threads[id].length}`).join(" ")
+      };
+    }
+
+    function computeDiffs(before, after) {
+      const diffs = [];
+      for (const key of Object.keys(after)) {
+        if (before[key] !== after[key]) {
+          diffs.push({ field: key, oldVal: String(before[key]), newVal: String(after[key]) });
+        }
+      }
+      return diffs;
+    }
+
+    function formatTime() {
+      const d = new Date();
+      return d.toTimeString().slice(0, 8);
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. DETERMINISTIC STATE MACHINE REDUCER
+    // -------------------------------------------------------------------------
+    function reduceState(prev, action) {
+      // Shallow clone top-level and nested mutable containers cleanly
+      const next = {
+        ...prev,
+        toggles: { ...prev.toggles },
+        ragDocs: [...prev.ragDocs],
+        attachments: [...prev.attachments],
+        threads: {
+          "01-weather": [...prev.threads["01-weather"]],
+          "02-email-report": [...prev.threads["02-email-report"]],
+          "03-google-sheets": [...prev.threads["03-google-sheets"]],
+          "04-food-vision": [...prev.threads["04-food-vision"]],
+          "05-image-gen": [...prev.threads["05-image-gen"]],
+          "09-coding": [...prev.threads["09-coding"]]
+        },
+        walkthroughProgress: { ...prev.walkthroughProgress }
+      };
+
+      let endpoint = "LOCAL_STATE";
+      let httpStatus = null;
+      let note = "";
+      let raceHandled = false;
+
+      switch (action.type) {
+        case "SET_TAB": {
+          next.activeTab = action.tab;
+          return { next, skipLog: true };
+        }
+
+        case "SET_DRAFT": {
+          next.draftMessage = action.value;
+          return { next, skipLog: true };
+        }
+
+        case "CLEAR_LOG": {
+          next.transitionLog = [];
+          return { next, skipLog: true };
+        }
+
+        case "RESET_ALL": {
+          clearPendingTimers();
+          const fresh = createInitialState();
+          fresh.activeTab = prev.activeTab;
+          return {
+            next: fresh,
+            endpoint: "SYSTEM_RESET",
+            httpStatus: null,
+            note: "All in-memory state, threads, timers, and quotas reset to defaults."
+          };
+        }
+
+        case "SET_AUTH_TIER": {
+          next.authTier = action.tier;
+          if (action.tier === "google_oauth") {
+            next.rateLimitMax = 20;
+            next.rateLimitRemaining = 20;
+            endpoint = "GET /api/auth/google/callback";
+            httpStatus = 200;
+            note = "HttpOnly Google OAuth session established (quota upgraded to 20/20).";
+          } else if (action.tier === "demo_sandbox") {
+            next.rateLimitMax = 5;
+            next.rateLimitRemaining = Math.min(next.rateLimitRemaining, 5);
+            if (prev.authTier === "google_oauth") next.rateLimitRemaining = 5;
+            endpoint = "POST /api/auth/sandbox";
+            httpStatus = 200;
+            note = "Demo Sandbox enabled: Sheets & Image Gen unlocked (Email stays preview-only).";
+          } else {
+            next.rateLimitMax = 5;
+            next.rateLimitRemaining = Math.min(next.rateLimitRemaining, 5);
+            if (prev.authTier === "google_oauth") next.rateLimitRemaining = 5;
+            endpoint = "POST /api/auth/logout";
+            httpStatus = 200;
+            note = "Public Visitor mode (IP rate limit 5/5; gated agents return 401).";
+          }
+          next.lastError = null;
+          break;
+        }
+
+        case "ADJUST_RATE_LIMIT": {
+          if (action.mode === "hit") {
+            next.rateLimitRemaining = Math.max(0, next.rateLimitRemaining - 1);
+            note = "Simulated 1 API hit against current quota.";
+          } else if (action.mode === "drain") {
+            next.rateLimitRemaining = 0;
+            note = "Drained quota to 0 to test 429 Too Many Requests guard.";
+          } else if (action.mode === "reset") {
+            next.rateLimitRemaining = next.rateLimitMax;
+            note = `Restored quota to ${next.rateLimitMax}/${next.rateLimitMax}.`;
+          }
+          endpoint = "LIMITER_SIM";
+          break;
+        }
+
+        case "SET_GPS": {
+          next.gpsLocation = action.allowed ? { lat: 30.0444, lon: 31.2357 } : null;
+          endpoint = "navigator.geolocation";
+          note = action.allowed
+            ? "Browser GPS allowed (30.0444, 31.2357 — Cairo, EG)."
+            : "Browser GPS blocked by user (location: null).";
+          break;
+        }
+
+        case "SWITCH_AGENT": {
+          const targetId = action.agentId;
+          const prevSample = AGENTS[prev.activeAgentId].samplePrompt;
+          next.activeAgentId = targetId;
+
+          // Replace draft automatically only if it was empty or still holding another agent's default sample
+          if (
+            !action.keepDraft &&
+            (!prev.draftMessage.trim() || prev.draftMessage === prevSample)
+          ) {
+            next.draftMessage = AGENTS[targetId].samplePrompt;
+          }
+
+          const panelRes = computeRightPanel(targetId, next.toggles.rag, next.rightPanelManualChoice);
+          next.rightPanel = panelRes.rightPanel;
+          next.rightPanelConflict = panelRes.rightPanelConflict;
+          next.rightPanelManualChoice = panelRes.rightPanelManualChoice;
+
+          // Keep in-flight status visible if a slow request is still running!
+          if (!next.inFlightRequest && next.requestStatus === "error") {
+            next.requestStatus = "idle";
+            next.lastError = null;
+          }
+
+          endpoint = "UI_PLUS_MENU";
+          note = `Switched active mode to ${AGENTS[targetId].label}.`;
+          if (next.inFlightRequest && next.inFlightRequest.targetAgentId !== targetId) {
+            note += ` (In-flight request for ${next.inFlightRequest.targetAgentId} continues in background.)`;
+          }
+          break;
+        }
+
+        case "TOGGLE_CAPABILITY": {
+          const key = action.key; // 'voice_reply' | 'rag' | 'web_search'
+          next.toggles[key] = typeof action.force === "boolean" ? action.force : !prev.toggles[key];
+
+          if (key === "rag") {
+            const panelRes = computeRightPanel(
+              next.activeAgentId,
+              next.toggles.rag,
+              next.toggles.rag ? (AGENTS[next.activeAgentId].panel ? next.rightPanelManualChoice : "rag_docs") : null
+            );
+            next.rightPanel = panelRes.rightPanel;
+            next.rightPanelConflict = panelRes.rightPanelConflict;
+            next.rightPanelManualChoice = panelRes.rightPanelManualChoice;
+          }
+
+          endpoint = "UI_TOGGLE";
+          note = `Capability ${key} set to ${next.toggles[key] ? "ON" : "OFF"}.`;
+          break;
+        }
+
+        case "SET_PANEL_SUBTAB": {
+          if (next.rightPanelConflict) {
+            next.rightPanel = action.panel;
+            next.rightPanelManualChoice = action.panel;
+            endpoint = "UI_PANEL_SUBTAB";
+            note = `Resolved panel conflict view to '${action.panel}'.`;
+          }
+          break;
+        }
+
+        case "UPLOAD_RAG_START": {
+          next.requestStatus = "uploading";
+          endpoint = "POST /api/rag/upload";
+          note = "Uploading & chunking PDF into vector store...";
+          break;
+        }
+
+        case "UPLOAD_RAG_DONE": {
+          const docNum = String(next.ragDocs.length + 1).padStart(2, "0");
+          const names = [
+            "Q4_Architecture_Spec.pdf",
+            "Flask_Security_Checklist.pdf",
+            "LangChain_RAG_Notes.pdf"
+          ];
+          const docName = names[(next.ragDocs.length) % names.length];
+          const newDoc = { id: `doc_rag_${docNum}`, name: docName };
+          next.ragDocs.push(newDoc);
+          if (!next.inFlightRequest) next.requestStatus = "idle";
+          next.lastHttpStatus = 200;
+          endpoint = "POST /api/rag/upload";
+          httpStatus = 200;
+          note = `Indexed ${newDoc.id} (${newDoc.name}) for RAG retrieval.`;
+          break;
+        }
+
+        case "CLEAR_RAG_DOCS": {
+          next.ragDocs = [];
+          endpoint = "DELETE /api/rag/docs";
+          httpStatus = 200;
+          note = "Cleared all uploaded RAG documents from session.";
+          break;
+        }
+
+        case "UPLOAD_ATTACHMENT_START": {
+          next.requestStatus = "uploading";
+          endpoint = "POST /api/upload";
+          note = "Uploading food photo before /api/chat...";
+          break;
+        }
+
+        case "UPLOAD_ATTACHMENT_DONE": {
+          const imgNum = String(next.attachments.length + 1).padStart(2, "0");
+          const newImg = {
+            id: `img_food_${imgNum}`,
+            name: `meal_photo_${imgNum}.jpg`,
+            uploadedInAgent: next.activeAgentId
+          };
+          next.attachments.push(newImg);
+          if (!next.inFlightRequest) next.requestStatus = "idle";
+          next.lastHttpStatus = 200;
+          endpoint = "POST /api/upload";
+          httpStatus = 200;
+          note = `Stored ${newImg.id} (${newImg.name}) — ready for /api/chat attachment_ids.`;
+          break;
+        }
+
+        case "CLEAR_ATTACHMENTS": {
+          next.attachments = [];
+          endpoint = "DELETE /api/upload";
+          httpStatus = 200;
+          note = "Cleared pending image attachments.";
+          break;
+        }
+
+        case "VOICE_TRANSCRIBE_START": {
+          next.requestStatus = "transcribing";
+          endpoint = "POST /api/voice/transcribe";
+          note = "Recording audio clip and transcribing via Flask...";
+          break;
+        }
+
+        case "VOICE_TRANSCRIBE_DONE": {
+          const transcripts = {
+            "01-weather": "Voice transcript: Is it going to rain near me tonight?",
+            "02-email-report": "Voice transcript: Email the weekly spreadsheet KPI digest to the team.",
+            "03-google-sheets": "Voice transcript: Add $1,250 travel expense to row 14 of Budget_2026.",
+            "04-food-vision": "Voice transcript: How much protein and calories are in my grilled chicken bowl?",
+            "05-image-gen": "Voice transcript: Create a sleek dark-slate hero illustration for my AI hub.",
+            "09-coding": "Voice transcript: Refactor the Flask chat endpoint to validate GPS bounds."
+          };
+          next.draftMessage = action.transcript || transcripts[next.activeAgentId];
+          if (!next.inFlightRequest) next.requestStatus = "idle";
+          next.lastHttpStatus = 200;
+          endpoint = "POST /api/voice/transcribe";
+          httpStatus = 200;
+          note = "Transcribed voice into editable draft box (review before sending to /api/chat).";
+          break;
+        }
+
+        case "CHAT_DISPATCH_START": {
+          const { requestId, targetAgentId, message, slow } = action;
+          next.requestStatus = "thinking";
+          next.lastError = null;
+          next.inFlightRequest = {
+            requestId,
+            targetAgentId,
+            message,
+            startedAt: formatTime()
+          };
+          endpoint = "POST /api/chat";
+          note = slow
+            ? `Dispatched SLOW (1.5s) request ${requestId} for ${targetAgentId}. Switch modes now to test race condition!`
+            : `Dispatched request ${requestId} for ${targetAgentId}.`;
+          break;
+        }
+
+        case "CHAT_RESPONSE_ERROR": {
+          const { status, errorMsg, preserveDraft } = action;
+          next.requestStatus = status === 500 ? "error" : "idle";
+          next.inFlightRequest = null;
+          next.lastHttpStatus = status;
+          next.lastError = errorMsg;
+          // Note: Draft message is intentionally preserved on 400 / 401 / 429 / 500!
+          if (!preserveDraft) {
+            next.draftMessage = "";
+          }
+          endpoint = "POST /api/chat";
+          httpStatus = status;
+          note = errorMsg;
+          break;
+        }
+
+        case "CHAT_RESPONSE_SUCCESS": {
+          const {
+            targetAgentId,
+            userMessage,
+            botMessage,
+            creditCost,
+            sandboxPreviewOnly,
+            togglesSnapshot,
+            attachmentIds,
+            ragDocIds
+          } = action;
+
+          // Decrement quota
+          next.rateLimitRemaining = Math.max(0, next.rateLimitRemaining - creditCost);
+
+          // Route strictly into targetAgentId (NOT necessarily current activeAgentId!)
+          const time = formatTime();
+          next.threads[targetAgentId].push({
+            role: "user",
+            text: userMessage,
+            time,
+            meta: `attachments:[${attachmentIds.join(",")}] rag:[${ragDocIds.join(",")}]`
+          });
+          next.threads[targetAgentId].push({
+            role: "assistant",
+            text: botMessage,
+            time,
+            meta: [
+              sandboxPreviewOnly ? "sandbox_preview_only:true" : "live:true",
+              togglesSnapshot.voice_reply ? "voice_audio_url:/api/voice/tts/91" : null,
+              togglesSnapshot.web_search ? "web_citations:3" : null
+            ]
+              .filter(Boolean)
+              .join(" · ")
+          });
+
+          // Clear draft only if we're still on the same agent and draft matches sent text
+          if (next.activeAgentId === targetAgentId && next.draftMessage.trim() === userMessage) {
+            next.draftMessage = "";
+          }
+
+          next.requestStatus = "idle";
+          next.inFlightRequest = null;
+          next.lastHttpStatus = 200;
+          next.lastError = null;
+          endpoint = "POST /api/chat";
+          httpStatus = 200;
+
+          if (next.activeAgentId !== targetAgentId) {
+            raceHandled = true;
+            note = `RACE CONDITION HANDLED: Response routed to original agent thread (${targetAgentId}) while user is viewing ${next.activeAgentId}.`;
+          } else {
+            note = sandboxPreviewOnly
+              ? `200 OK (sandbox_preview_only: true — no real email sent). Quota -${creditCost}.`
+              : `200 OK routed to ${targetAgentId}. Quota -${creditCost}.`;
+          }
+          break;
+        }
+
+        case "MARK_WT_STEP": {
+          const { wtId, stepIndex } = action;
+          const prevWt = prev.walkthroughProgress[wtId];
+          const completed = prevWt.completedSteps.includes(stepIndex)
+            ? prevWt.completedSteps
+            : [...prevWt.completedSteps, stepIndex];
+          next.walkthroughProgress[wtId] = {
+            completedSteps: completed,
+            lastStepIndex: stepIndex
+          };
+          return { next, skipLog: true };
+        }
+
+        case "RESET_WT": {
+          const { wtId } = action;
+          next.walkthroughProgress[wtId] = { completedSteps: [], lastStepIndex: null };
+          return { next, skipLog: true };
+        }
+
+        default:
+          return { next, skipLog: true };
+      }
+
+      return { next, endpoint, httpStatus, note, raceHandled };
+    }
+
+    // Central dispatcher: runs reducer, computes exact diffs, updates log, re-renders
+    function dispatch(action) {
+      const beforeSnap = snapshotComparable(state);
+      const result = reduceState(state, action);
+      const next = result.next;
+
+      if (!result.skipLog) {
+        const afterSnap = snapshotComparable(next);
+        const diffs = computeDiffs(beforeSnap, afterSnap);
+        const stepNum = state.transitionCount + 1;
+        next.transitionCount = stepNum;
+        next.transitionLog = [
+          {
+            step: stepNum,
+            time: formatTime(),
+            action: action.type,
+            endpoint: result.endpoint || "LOCAL_STATE",
+            httpStatus: result.httpStatus,
+            note: result.note || "",
+            raceHandled: Boolean(result.raceHandled),
+            diffs
+          },
+          ...next.transitionLog
+        ].slice(0, 45);
+      }
+
+      state = next;
+      renderAll();
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. SIMULATED FLASK ENDPOINT ORCHESTRATORS (ASYNC TRANSITIONS)
+    // -------------------------------------------------------------------------
+    let reqSeq = 100;
+
+    function buildChatPayload(customMessage) {
+      const msg = typeof customMessage === "string" ? customMessage : state.draftMessage;
+      return {
+        agent_id: state.activeAgentId,
+        toggles: { ...state.toggles },
+        message: msg,
+        attachment_ids: state.attachments.map((a) => a.id),
+        rag_doc_ids: state.toggles.rag ? state.ragDocs.map((d) => d.id) : [],
+        location: state.gpsLocation ? { ...state.gpsLocation } : null,
+        thread_message_count: state.threads[state.activeAgentId].length
+      };
+    }
+
+    function sendChatRequest(options = {}) {
+      const {
+        slow = false,
+        inject500 = false,
+        forceEmpty = false,
+        overrideMessage = null
+      } = options;
+
+      // Snapshot request context at dispatch time (critical for mid-flight race isolation!)
+      const targetAgentId = state.activeAgentId;
+      const agent = AGENTS[targetAgentId];
+      const rawMessage = forceEmpty
+        ? ""
+        : overrideMessage !== null
+        ? overrideMessage
+        : state.draftMessage;
+      const trimmed = rawMessage.trim();
+      const authAtSend = state.authTier;
+      const togglesSnapshot = { ...state.toggles };
+      const attachmentIds = state.attachments.map((a) => a.id);
+      const ragDocIds = state.toggles.rag ? state.ragDocs.map((d) => d.id) : [];
+      const gpsSnapshot = state.gpsLocation ? { ...state.gpsLocation } : null;
+
+      // 1. Validate Empty Message -> Immediate 400 Bad Request
+      if (!trimmed) {
+        dispatch({
+          type: "CHAT_RESPONSE_ERROR",
+          status: 400,
+          errorMsg: "400 Bad Request: Provide a non-empty 'message' string (1-2000 chars).",
+          preserveDraft: true
+        });
+        return;
+      }
+
+      // 2. Enforce Tiered Access Rules -> 401 Unauthorized
+      if (agent.tier === "oauth_only" && authAtSend === "public_visitor") {
+        dispatch({
+          type: "CHAT_RESPONSE_ERROR",
+          status: 401,
+          errorMsg: `401 Unauthorized: ${agent.short} requires Google OAuth (or Demo Sandbox for preview-only).`,
+          preserveDraft: true
+        });
+        return;
+      }
+      if (agent.tier === "oauth_or_sandbox" && authAtSend === "public_visitor") {
+        dispatch({
+          type: "CHAT_RESPONSE_ERROR",
+          status: 401,
+          errorMsg: `401 Unauthorized: ${agent.short} requires Google OAuth or Demo Sandbox.`,
+          preserveDraft: true
+        });
+        return;
+      }
+
+      // 3. Enforce Rate Limit Credits -> 429 Too Many Requests
+      const creditCost =
+        agent.id === "05-image-gen" && authAtSend !== "google_oauth" ? 2 : 1;
+
+      if (state.rateLimitRemaining < creditCost) {
+        dispatch({
+          type: "CHAT_RESPONSE_ERROR",
+          status: 429,
+          errorMsg:
+            state.rateLimitRemaining === 0
+              ? "429 Too Many Requests: Rate limit exhausted (0 remaining). No bot reply appended."
+              : `429 Too Many Requests: ${agent.short} costs ${creditCost} credits, but only ${state.rateLimitRemaining} left.`,
+          preserveDraft: true
+        });
+        return;
+      }
+
+      // 4. Enter 'thinking' lifecycle
+      const requestId = `req_${++reqSeq}`;
+      dispatch({
+        type: "CHAT_DISPATCH_START",
+        requestId,
+        targetAgentId,
+        message: trimmed,
+        slow
+      });
+
+      const delayMs = slow ? 1500 : 280;
+      const timerId = setTimeout(() => {
+        // 5. Simulated Flask 500 Internal Server Error
+        if (inject500) {
+          dispatch({
+            type: "CHAT_RESPONSE_ERROR",
+            status: 500,
+            errorMsg:
+              "500 Internal Server Error: Upstream LLM timeout. Draft text preserved intact; no corrupted message appended.",
+            preserveDraft: true
+          });
+          return;
+        }
+
+        // 6. Generate Realistic Tailored Mock Reply
+        let sandboxPreviewOnly = false;
+        let botMessage = "";
+
+        if (targetAgentId === "01-weather") {
+          if (gpsSnapshot) {
+            botMessage = `Forecast for GPS (${gpsSnapshot.lat}, ${gpsSnapshot.lon}): 23°C, clear sky, gentle 11 km/h breeze.`;
+          } else {
+            botMessage = "GPS was blocked (location: null). Which city would you like a weather forecast for?";
+          }
+        } else if (targetAgentId === "02-email-report") {
+          if (authAtSend === "demo_sandbox") {
+            sandboxPreviewOnly = true;
+            botMessage =
+              "[SANDBOX PREVIEW ONLY — NO REAL EMAIL SENT] Drafted Q4 spreadsheet digest ready for leadership@company.com.";
+          } else {
+            botMessage = "Sent Q4 spreadsheet KPI report via authenticated Gmail/SMTP worker.";
+          }
+        } else if (targetAgentId === "03-google-sheets") {
+          botMessage =
+            authAtSend === "demo_sandbox"
+              ? "Updated Public Demo Sheet Row 12 -> $48,000 (Right Panel: sheets synced)."
+              : "Updated private Google Sheet 'Budget_2026' Row 12 -> $48,000 via OAuth token.";
+        } else if (targetAgentId === "04-food-vision") {
+          if (attachmentIds.length === 0) {
+            botMessage =
+              "Soft Guard: No food photo attached. Attach a meal photo via POST /api/upload for Gemini Vision macro estimation.";
+          } else {
+            botMessage = `Analyzed ${attachmentIds.join(", ")} with Gemini Vision: ~540 kcal | 42g protein | 48g carbs | 18g fat.`;
+          }
+        } else if (targetAgentId === "05-image-gen") {
+          botMessage = `Generated 16:9 Gemini image for "${trimmed.slice(0, 42)}..." (charged ${creditCost} credit${creditCost > 1 ? "s" : ""}).`;
+        } else if (targetAgentId === "09-coding") {
+          botMessage = `Generated Flask route artifact in Right Panel ('code').${
+            attachmentIds.length ? ` [Notice: ignored unrelated image ${attachmentIds.join(", ")}]` : ""
+          }`;
+        }
+
+        if (togglesSnapshot.rag) {
+          botMessage +=
+            ragDocIds.length > 0
+              ? ` [RAG grounded with ${ragDocIds.join(", ")}]`
+              : " [RAG was ON, but 0 docs uploaded — answered without document context]";
+        }
+        if (togglesSnapshot.web_search) {
+          botMessage += " [Web Search citations attached]";
+        }
+        if (togglesSnapshot.voice_reply) {
+          botMessage += " [Spoken TTS audio ready]";
+        }
+
+        dispatch({
+          type: "CHAT_RESPONSE_SUCCESS",
+          targetAgentId,
+          userMessage: trimmed,
+          botMessage,
+          creditCost,
+          sandboxPreviewOnly,
+          togglesSnapshot,
+          attachmentIds,
+          ragDocIds
+        });
+      }, delayMs);
+
+      activeTimers.push(timerId);
+    }
+
+    function simulateRagUpload() {
+      dispatch({ type: "UPLOAD_RAG_START" });
+      const tid = setTimeout(() => dispatch({ type: "UPLOAD_RAG_DONE" }), 220);
+      activeTimers.push(tid);
+    }
+
+    function simulatePhotoUpload() {
+      dispatch({ type: "UPLOAD_ATTACHMENT_START" });
+      const tid = setTimeout(() => dispatch({ type: "UPLOAD_ATTACHMENT_DONE" }), 220);
+      activeTimers.push(tid);
+    }
+
+    function simulateVoiceTranscribe(customTranscript) {
+      dispatch({ type: "VOICE_TRANSCRIBE_START" });
+      const tid = setTimeout(
+        () => dispatch({ type: "VOICE_TRANSCRIBE_DONE", transcript: customTranscript }),
+        350
+      );
+      activeTimers.push(tid);
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. EDGE-CASE INVARIANT DETECTOR (LIVE ALERTS ENGINE)
+    // -------------------------------------------------------------------------
+    function detectEdgeCaseAlerts(s) {
+      const alerts = [];
+      const agent = AGENTS[s.activeAgentId];
+
+      // 1. In-flight request while viewing a different agent
+      if (s.inFlightRequest && s.inFlightRequest.targetAgentId !== s.activeAgentId) {
+        alerts.push({
+          level: "info",
+          text: `In-flight request active for ${s.inFlightRequest.targetAgentId} while viewing ${s.activeAgentId} — response will route back to ${s.inFlightRequest.targetAgentId}.`
+        });
+      }
+
+      // 2. Right Panel Conflict
+      if (s.rightPanelConflict) {
+        alerts.push({
+          level: "warn",
+          text: `PANEL CONFLICT: Both ${agent.short} ('${agent.panel}') and 07 RAG ('rag_docs') claim the Right Panel. Use the sub-tab switcher in Inspector.`
+        });
+      }
+
+      // 3. RAG ON with 0 uploaded docs
+      if (s.toggles.rag && s.ragDocs.length === 0) {
+        alerts.push({
+          level: "warn",
+          text: "RAG is ON but 0 docs uploaded — POST /api/chat will send rag_doc_ids: [] unless a PDF is uploaded first."
+        });
+      }
+
+      // 4. Food Vision selected with no photo attached
+      if (s.activeAgentId === "04-food-vision" && s.attachments.length === 0) {
+        alerts.push({
+          level: "warn",
+          text: "Food Vision (04) selected with no photo attached — next call triggers soft guard unless you run POST /api/upload."
+        });
+      }
+
+      // 5. Orphaned attachment in non-vision agent
+      if (s.activeAgentId !== "04-food-vision" && s.attachments.length > 0) {
+        alerts.push({
+          level: "warn",
+          text: `Orphaned attachment (${s.attachments.map((a) => a.id).join(", ")}) still attached in non-vision agent ${s.activeAgentId}.`
+        });
+      }
+
+      // 6. OAuth required for selected agent
+      if (
+        (agent.tier === "oauth_only" || agent.tier === "oauth_or_sandbox") &&
+        s.authTier === "public_visitor"
+      ) {
+        alerts.push({
+          level: "danger",
+          text: `OAuth required for ${agent.short} — next POST /api/chat returns 401 Unauthorized while in public_visitor.`
+        });
+      }
+
+      // 7. Rate limit exhausted (or insufficient for 2-credit Image Gen)
+      const neededCost = agent.id === "05-image-gen" && s.authTier !== "google_oauth" ? 2 : 1;
+      if (s.rateLimitRemaining === 0) {
+        alerts.push({
+          level: "danger",
+          text: "Rate limit exhausted (0 remaining) — next POST /api/chat returns 429 Too Many Requests."
+        });
+      } else if (s.rateLimitRemaining < neededCost) {
+        alerts.push({
+          level: "danger",
+          text: `Insufficient quota: 05 Image Gen costs 2 credits in ${s.authTier}, only ${s.rateLimitRemaining} left (next call returns 429).`
+        });
+      }
+
+      // 8. GPS blocked while Weather agent active
+      if (s.activeAgentId === "01-weather" && !s.gpsLocation) {
+        alerts.push({
+          level: "info",
+          text: "GPS is blocked (location: null) while 01 Weather is active — agent must gracefully ask user for a city."
+        });
+      }
+
+      // 9. Flask 500 error recovery state
+      if (s.requestStatus === "error") {
+        alerts.push({
+          level: "danger",
+          text: `Flask Error State active: ${s.lastError || "500 Internal Server Error"} — draft message preserved for retry.`
+        });
+      }
+
+      return alerts;
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. FIVE GUIDED WALKTHROUGHS (TABS 2-6)
+    // -------------------------------------------------------------------------
+    const WALKTHROUGHS = {
+      wt1: {
+        tabLabel: "Walkthrough 1: Public -> OAuth & 429",
+        title: "Walkthrough 1: Public Visitor -> OAuth Gate, Sandbox & 429 Rate Limit",
+        summary:
+          "Tests whether LinkedIn public visitors can try safe agents smoothly while private Email (02), Sheets (03), and costly Image Gen (05, 2 credits) are protected against unauthorized access (401) and credit drain (429).",
+        question:
+          "Design Question: Does tiered gating + 2-credit Image Gen pricing protect your Flask backend without confusing first-time public visitors?",
+        steps: [
+          {
+            title: "Try Email Report (02) as Public Visitor",
+            desc: "Switches to public_visitor + 02-email-report and dispatches POST /api/chat -> expects 401 Unauthorized.",
+            run: () => {
+              dispatch({ type: "SET_AUTH_TIER", tier: "public_visitor" });
+              dispatch({ type: "ADJUST_RATE_LIMIT", mode: "reset" });
+              dispatch({ type: "SWITCH_AGENT", agentId: "02-email-report" });
+              sendChatRequest();
+            },
+            observation: "Blocked with HTTP 401 Unauthorized. Quota stayed at 5/5 and zero fake bot replies entered the thread.",
+            verdict: "Confirm: Should the UI show an inline 'Sign in with Google / Try Sandbox' CTA immediately inside the 02 Email composer before they even click Send?"
+          },
+          {
+            title: "Switch to Demo Sandbox & Send Email Report",
+            desc: "Activates demo_sandbox and sends 02-email-report -> expects 200 OK with sandbox_preview_only: true.",
+            run: () => {
+              dispatch({ type: "SET_AUTH_TIER", tier: "demo_sandbox" });
+              sendChatRequest();
+            },
+            observation: "Returned 200 OK with sandbox_preview_only: true (no real email sent) and decremented quota 5 -> 4.",
+            verdict: "Confirm: Is a preview-only sandbox reply better for LinkedIn demos than keeping Email strictly locked behind OAuth?"
+          },
+          {
+            title: "Run 05 Image Gen in Sandbox (2-Credit Cost)",
+            desc: "Switches to 05-image-gen and sends -> expects 200 OK and rateLimitRemaining to drop by 2 (4 -> 2).",
+            run: () => {
+              dispatch({ type: "SWITCH_AGENT", agentId: "05-image-gen" });
+              sendChatRequest();
+            },
+            observation: "Image Gen succeeded and consumed 2 credits (4 -> 2), protecting your Gemini image bill.",
+            verdict: "Confirm: Should expensive agents display a 'Costs 2 credits' pill in the '+' menu?"
+          },
+          {
+            title: "Drain Quota to 0/5 & Call Safe Weather Agent",
+            desc: "Sets quota to 0/5, switches to 01-weather, and sends -> expects 429 Too Many Requests.",
+            run: () => {
+              dispatch({ type: "ADJUST_RATE_LIMIT", mode: "drain" });
+              dispatch({ type: "SWITCH_AGENT", agentId: "01-weather" });
+              sendChatRequest();
+            },
+            observation: "Returned 429 Too Many Requests cleanly. Draft text stayed intact and no corrupted bot message was appended.",
+            verdict: "Confirm: When 429 hits, should the Upgrade/Sign-In banner unlock a 20-request OAuth tier?"
+          },
+          {
+            title: "Sign In with Google OAuth & Dispatch Real Email",
+            desc: "Switches to google_oauth (HttpOnly cookie, 20/20 quota) and sends 02-email-report -> expects 200 OK live send.",
+            run: () => {
+              dispatch({ type: "SET_AUTH_TIER", tier: "google_oauth" });
+              dispatch({ type: "SWITCH_AGENT", agentId: "02-email-report" });
+              sendChatRequest();
+            },
+            observation: "Google OAuth lifted the quota to 20/20 and dispatched 02-email-report in live mode (19/20 remaining).",
+            verdict: "Verdict Ready: Tiered access (401 -> Sandbox Preview -> 429 -> Google OAuth 20/20) holds cleanly across all branches."
+          }
+        ]
+      },
+
+      wt2: {
+        tabLabel: "Walkthrough 2: Threads & Orphaned Photo",
+        title: "Walkthrough 2: Separate Thread Isolation, Orphaned Attachment & Mid-Flight Switch",
+        summary:
+          "Tests two subtle multi-agent bugs: (1) an uploaded food photo remaining attached after switching to Coding, and (2) switching agents while a slow 1.5s request is still in flight.",
+        question:
+          "Design Question: Should attachments stay global or auto-clear per mode switch, and does our reducer prevent cross-thread response leakage?",
+        steps: [
+          {
+            title: "Upload Food Photo & Chat in 04 Food Vision",
+            desc: "Switches to 04-food-vision, runs POST /api/upload (img_food_01), then dispatches a vision prompt.",
+            run: () => {
+              dispatch({ type: "SET_AUTH_TIER", tier: "public_visitor" });
+              dispatch({ type: "ADJUST_RATE_LIMIT", mode: "reset" });
+              dispatch({ type: "CLEAR_ATTACHMENTS" });
+              dispatch({ type: "SWITCH_AGENT", agentId: "04-food-vision" });
+              dispatch({ type: "UPLOAD_ATTACHMENT_DONE" });
+              sendChatRequest({ overrideMessage: "Estimate calories in this grilled chicken bowl" });
+            },
+            observation: "Food Vision received img_food_01 and stored both user & bot messages strictly in threads['04-food-vision'].",
+            verdict: "Check the thread count badges: only 04-food-vision incremented."
+          },
+          {
+            title: "Switch to 09 Coding Without Clearing Attachments",
+            desc: "Uses '+' menu to switch to 09-coding while img_food_01 is still in attachments[].",
+            run: () => {
+              dispatch({ type: "SWITCH_AGENT", agentId: "09-coding" });
+            },
+            observation: "Notice img_food_01 stayed attached when switching from Food Vision to Coding! Live Edge-Case Alerts immediately flagged 'Orphaned attachment in non-vision agent'.",
+            verdict: "Design Decision Needed: Notice img_food_01 stayed attached when switching from Food Vision to Coding—should attachments be scoped per agent or auto-cleared on mode switch?"
+          },
+          {
+            title: "Clear Orphaned Photo & Fire Slow 1.5s Coding Request",
+            desc: "Clears attachments and triggers a Slow Request (1.5s) in 09-coding so requestStatus stays 'thinking'.",
+            run: () => {
+              dispatch({ type: "CLEAR_ATTACHMENTS" });
+              sendChatRequest({
+                slow: true,
+                overrideMessage: "Write a Python Flask Blueprint for /api/chat"
+              });
+            },
+            observation: "Request is now in-flight (thinking) for targetAgentId = '09-coding'. Run Step 4 immediately before 1.5s expires!",
+            verdict: "Timing Tip: Click Step 4 within 1.5 seconds to test the mid-flight mode switch race condition."
+          },
+          {
+            title: "Switch to 01 Weather Mid-Flight (Before 1.5s Finishes)",
+            desc: "Switches activeAgentId to 01-weather while 09-coding is still waiting on Flask.",
+            run: () => {
+              dispatch({ type: "SWITCH_AGENT", agentId: "01-weather" });
+            },
+            observation: "Watch the Transition Log when the 1.5s timer resolves: a green 'RACE CONDITION HANDLED' entry proves the Coding reply routed back to threads['09-coding'] instead of leaking into 01-weather!",
+            verdict: "Verdict Ready: Capturing targetAgentId at dispatch time completely eliminates cross-agent thread corruption."
+          }
+        ]
+      },
+
+      wt3: {
+        tabLabel: "Walkthrough 3: Panel Collision (Code+RAG)",
+        title: "Walkthrough 3: Right Panel Ownership Collision (Code/Sheets + RAG Docs)",
+        summary:
+          "Stresses what happens when a user enables 07 RAG Docs (which wants the Right Panel) at the same time they select 09 Coding or 03 Google Sheets (which also own the Right Panel).",
+        question:
+          "Design Question: When two features both need the collapsible Right Panel, how should the UI arbitrate ownership without hiding user files?",
+        steps: [
+          {
+            title: "Turn ON 07 RAG Docs With Zero PDFs Uploaded",
+            desc: "Sets active agent to 01-weather, clears RAG docs, and enables 07 RAG toggle.",
+            run: () => {
+              dispatch({ type: "CLEAR_RAG_DOCS" });
+              dispatch({ type: "SWITCH_AGENT", agentId: "01-weather" });
+              dispatch({ type: "TOGGLE_CAPABILITY", key: "rag", force: true });
+            },
+            observation: "Right Panel opened cleanly to 'rag_docs', and Live Edge-Case Alerts warned: 'RAG is ON but 0 docs uploaded'.",
+            verdict: "Confirm: Should enabling RAG with 0 docs automatically open the Right Panel upload dropzone?"
+          },
+          {
+            title: "Upload a PDF via POST /api/rag/upload",
+            desc: "Simulates uploading Q4_Architecture_Spec.pdf -> adds doc_rag_01 to ragDocs.",
+            run: () => {
+              dispatch({ type: "UPLOAD_RAG_DONE" });
+            },
+            observation: "Alert cleared! Look at the Flask Request Preview: rag_doc_ids now includes ['doc_rag_01'] without re-uploading on every chat turn.",
+            verdict: "Dedicated upload endpoint keeps /api/chat payload tiny and clean JSON."
+          },
+          {
+            title: "Switch to 09 Coding While RAG Remains ON",
+            desc: "Selects 09-coding (wants 'code' panel) while RAG (wants 'rag_docs') stays active.",
+            run: () => {
+              dispatch({ type: "SWITCH_AGENT", agentId: "09-coding" });
+            },
+            observation: "PANEL CONFLICT triggered! Yellow pulsing 'PANEL CONFLICT' badge + sub-tab switcher appeared in the Right Panel tile.",
+            verdict: "Design Decision Needed: Should the Right Panel use sub-tabs ('Code' | 'RAG Docs') during collisions, or move RAG doc management into a modal?"
+          },
+          {
+            title: "Switch Panel Sub-Tab to RAG Docs & Send Coding Prompt",
+            desc: "Uses sub-tab override to view 'rag_docs', then sends a Coding prompt grounded in doc_rag_01.",
+            run: () => {
+              dispatch({ type: "SET_PANEL_SUBTAB", panel: "rag_docs" });
+              sendChatRequest({ overrideMessage: "Generate Flask config matching Q4_Architecture_Spec.pdf" });
+            },
+            observation: "Payload sent BOTH agent_id: '09-coding' and rag_doc_ids: ['doc_rag_01'] while keeping the user's chosen panel tab.",
+            verdict: "Notice how panel view state stays decoupled from backend RAG retrieval."
+          },
+          {
+            title: "Switch to 03 Private Sheets (Demo Sandbox) With RAG ON",
+            desc: "Enables demo_sandbox and selects 03-google-sheets while RAG stays ON.",
+            run: () => {
+              dispatch({ type: "SET_AUTH_TIER", tier: "demo_sandbox" });
+              dispatch({ type: "SWITCH_AGENT", agentId: "03-google-sheets" });
+            },
+            observation: "Conflict switcher automatically adapted to offer 'Sheets' vs 'RAG Docs' sub-tabs.",
+            verdict: "Verdict Ready: Sub-tabs inside the collapsible Right Panel cleanly resolve all 3 panel owners (Sheets, RAG, Code)."
+          }
+        ]
+      },
+
+      wt4: {
+        tabLabel: "Walkthrough 4: Voice + Missing Photo",
+        title: "Walkthrough 4: Turn-Based Voice Pipeline + Missing Food Photo Guard",
+        summary:
+          "Verifies the 2-step Voice flow (Record -> /api/voice/transcribe -> editable draft -> /api/chat) combined with 04 Food Vision when no image has been uploaded yet.",
+        question:
+          "Design Question: Should voice transcription fill the editable prompt box (review first) or auto-send, and should Food Vision soft-warn or hard-block when no photo is attached?",
+        steps: [
+          {
+            title: "Enter 04 Food Vision With 0 Photos + Enable Voice & Web",
+            desc: "Clears attachments, selects 04-food-vision, and turns ON 06 Voice Reply + 08 Web Search.",
+            run: () => {
+              dispatch({ type: "SET_AUTH_TIER", tier: "public_visitor" });
+              dispatch({ type: "ADJUST_RATE_LIMIT", mode: "reset" });
+              dispatch({ type: "CLEAR_ATTACHMENTS" });
+              dispatch({ type: "SWITCH_AGENT", agentId: "04-food-vision" });
+              dispatch({ type: "TOGGLE_CAPABILITY", key: "voice_reply", force: true });
+              dispatch({ type: "TOGGLE_CAPABILITY", key: "web_search", force: true });
+            },
+            observation: "Live Alert flagged: 'Food Vision (04) selected with no photo attached'. Voice Reply and Web Search combined freely.",
+            verdict: "Confirm: Notice Voice + Web Search compose cleanly on top of Food Vision without needing a new agent mode."
+          },
+          {
+            title: "Record Voice -> POST /api/voice/transcribe",
+            desc: "Transitions lifecycle idle -> transcribing -> idle and inserts spoken text into draftMessage.",
+            run: () => {
+              dispatch({
+                type: "VOICE_TRANSCRIBE_DONE",
+                transcript: "Voice transcript: Estimate calories and protein in my grilled chicken lunch bowl"
+              });
+            },
+            observation: "Transcription landed in the editable draft input instead of auto-firing /api/chat, letting the user catch recognition errors or attach a photo first.",
+            verdict: "Design Decision Needed: Confirm draft-first voice UX (safer for quota & edits) vs. instant auto-send after recording?"
+          },
+          {
+            title: "Send Food Vision Prompt WITHOUT a Photo",
+            desc: "Dispatches /api/chat with attachment_ids: [] to test missing-photo behavior.",
+            run: () => {
+              sendChatRequest();
+            },
+            observation: "Returned 200 OK with a helpful Soft Guard reply asking the user to upload a photo (and spent 1 credit).",
+            verdict: "Design Decision Needed: Should missing photo on 04 Food Vision be a client-side warning (saving 1 credit) or a backend soft reply?"
+          },
+          {
+            title: "Upload Meal Photo & Resend With Voice Reply ON",
+            desc: "Runs POST /api/upload (img_food_01) and resends -> expects full macro estimate + TTS audio flag.",
+            run: () => {
+              dispatch({ type: "UPLOAD_ATTACHMENT_DONE" });
+              sendChatRequest({ overrideMessage: "Estimate calories and protein in my grilled chicken lunch bowl" });
+            },
+            observation: "Full Gemini Vision macro estimate returned along with web citations and TTS playback URL.",
+            verdict: "Verdict Ready: Dedicated /api/voice/transcribe + /api/upload keep /api/chat uniform across all 9 capabilities."
+          }
+        ]
+      },
+
+      wt5: {
+        tabLabel: "Walkthrough 5: GPS Blocked & Flask 500",
+        title: "Walkthrough 5: Browser GPS Blocked, Empty 400 & Flask 500 Draft Recovery",
+        summary:
+          "Verifies resilience under real-world failure conditions: browser denies Geolocation (location: null), accidental empty submit (400), and unexpected Flask 500 server crash.",
+        question:
+          "Design Question: When Flask returns 500 or GPS is denied, does the state machine keep the user's draft intact and recover cleanly in one click?",
+        steps: [
+          {
+            title: "Block Browser GPS & Switch to 01 Weather",
+            desc: "Sets gpsLocation to null and selects 01-weather.",
+            run: () => {
+              dispatch({ type: "SET_AUTH_TIER", tier: "public_visitor" });
+              dispatch({ type: "ADJUST_RATE_LIMIT", mode: "reset" });
+              dispatch({ type: "SWITCH_AGENT", agentId: "01-weather" });
+              dispatch({ type: "SET_GPS", allowed: false });
+            },
+            observation: "Flask Request Preview now shows location: null and Live Alerts note that Weather must ask for a city.",
+            verdict: "Never crash when navigator.geolocation is denied or run over HTTP."
+          },
+          {
+            title: "Send Weather Query With GPS Blocked",
+            desc: "Dispatches 'What is the weather near me?' with location: null.",
+            run: () => {
+              sendChatRequest({ overrideMessage: "What is the weather near me?" });
+            },
+            observation: "200 OK graceful fallback: Weather agent politely asks which city the user is in instead of throwing a KeyError.",
+            verdict: "Matches your Flask parse_location() fallback logic."
+          },
+          {
+            title: "Simulate Empty Message Submit (400 Bad Request)",
+            desc: "Dispatches an empty message string to verify input validation.",
+            run: () => {
+              sendChatRequest({ forceEmpty: true });
+            },
+            observation: "Returned 400 Bad Request immediately. Rate limit did NOT decrement and no empty bubble was added.",
+            verdict: "Client should also disable Send on empty text while Flask enforces 400 server-side."
+          },
+          {
+            title: "Inject Flask 500 Server Error With Real Draft",
+            desc: "Sets a real draft prompt and injects a 500 Internal Server Error.",
+            run: () => {
+              dispatch({
+                type: "SET_DRAFT",
+                value: "Give me a 3-day Cairo weather forecast with wind speed"
+              });
+              sendChatRequest({ inject500: true });
+            },
+            observation: "Lifecycle transitioned thinking -> error with a crimson 500 badge. Critically, the user's draft text stayed intact and NO corrupted message entered the thread!",
+            verdict: "Design Decision Needed: Confirm that Flask 500 errors preserve the user's draft for 1-click retry AND do not burn a rate-limit credit."
+          },
+          {
+            title: "Re-Enable GPS & Retry Preserved Draft",
+            desc: "Restores GPS (30.0444, 31.2357) and retries the preserved draft message.",
+            run: () => {
+              dispatch({ type: "SET_GPS", allowed: true });
+              sendChatRequest();
+            },
+            observation: "Recovered cleanly from 'error' -> 'thinking' -> 'idle' with 200 OK and full GPS coordinates.",
+            verdict: "Verdict Ready: Error recovery path is non-destructive and immediately retryable."
+          }
+        ]
+      }
+    };
+
+    const TABS = [
+      { id: "freeplay", label: "Free-Play Controls" },
+      { id: "wt1", label: WALKTHROUGHS.wt1.tabLabel },
+      { id: "wt2", label: WALKTHROUGHS.wt2.tabLabel },
+      { id: "wt3", label: WALKTHROUGHS.wt3.tabLabel },
+      { id: "wt4", label: WALKTHROUGHS.wt4.tabLabel },
+      { id: "wt5", label: WALKTHROUGHS.wt5.tabLabel }
+    ];
+
+    // -------------------------------------------------------------------------
+    // 9. SAFE HTML ESCAPING HELPER
+    // -------------------------------------------------------------------------
+    function esc(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. UI RENDERING ENGINE
+    // -------------------------------------------------------------------------
+    function renderTabs() {
+      const bar = document.getElementById("tabsBar");
+      bar.innerHTML = TABS.map(
+        (t) => `
+          <button
+            type="button"
+            role="tab"
+            aria-selected="${state.activeTab === t.id}"
+            class="tab-btn ${state.activeTab === t.id ? "active" : ""}"
+            data-tab="${t.id}"
+          >${esc(t.label)}</button>
+        `
+      ).join("");
+
+      bar.querySelectorAll(".tab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          dispatch({ type: "SET_TAB", tab: btn.dataset.tab });
+        });
+      });
+    }
+
+    function renderMiniThreadHtml() {
+      const activeThread = state.threads[state.activeAgentId];
+      const pillsHtml = AGENT_IDS.map((id) => {
+        const count = state.threads[id].length;
+        const activeCls = id === state.activeAgentId ? "active" : "";
+        return `
+          <button type="button" class="thread-count-pill ${activeCls}" data-switch-thread="${id}">
+            ${esc(AGENTS[id].short)}<span class="cnt">${count}</span>
+          </button>
+        `;
+      }).join("");
+
+      const messagesHtml =
+        activeThread.length === 0
+          ? `<div class="empty-thread">No messages yet in isolated thread <strong>${esc(state.activeAgentId)}</strong>. Messages from other agents never bleed here.</div>`
+          : activeThread
+              .map(
+                (m) => `
+                  <div class="msg-bubble ${m.role}">
+                    <div class="msg-meta">
+                      <strong>${m.role === "user" ? "USER" : "AGENT"}</strong>
+                      <span>${esc(m.time)}</span>
+                      ${m.meta ? `<span>${esc(m.meta)}</span>` : ""}
+                    </div>
+                    <div>${esc(m.text)}</div>
+                  </div>
+                `
+              )
+              .join("");
+
+      return `
+        <div class="control-group">
+          <div class="group-title">
+            <span>Active Agent Thread Preview (${esc(state.activeAgentId)})</span>
+            <span class="group-sub">Click any badge to verify thread isolation</span>
+          </div>
+          <div class="thread-pills-bar">${pillsHtml}</div>
+          <div class="mini-thread-box" id="miniThreadBox">${messagesHtml}</div>
+        </div>
+      `;
+    }
+
+    function renderFreePlayTab() {
+      const container = document.getElementById("driverContent");
+      const activeEl = document.activeElement;
+      const keepFocus = activeEl && activeEl.id === "quickPromptInput";
+      const selStart = keepFocus ? activeEl.selectionStart : null;
+      const selEnd = keepFocus ? activeEl.selectionEnd : null;
+
+      container.innerHTML = `
+        <!-- GROUP A: VISITOR & SECURITY STATE -->
+        <div class="control-group">
+          <div class="group-title">
+            <span>Group A: Visitor &amp; Security State</span>
+            <span class="group-sub">Tiered public access vs. OAuth cookie</span>
+          </div>
+          <div class="sub-row">
+            <span class="sub-label">Auth Tier</span>
+            <div class="btn-row">
+              <button type="button" class="btn ${state.authTier === "public_visitor" ? "selected" : ""}" data-auth="public_visitor">Public Visitor (No Auth)</button>
+              <button type="button" class="btn ${state.authTier === "google_oauth" ? "selected-green" : ""}" data-auth="google_oauth">Google OAuth (HttpOnly Cookie)</button>
+              <button type="button" class="btn ${state.authTier === "demo_sandbox" ? "selected-purple" : ""}" data-auth="demo_sandbox">Demo Sandbox</button>
+            </div>
+          </div>
+          <div class="sub-row">
+            <span class="sub-label">IP Rate Limit (${state.rateLimitRemaining}/${state.rateLimitMax} remaining)</span>
+            <div class="btn-row">
+              <button type="button" class="btn" data-rate="hit">Simulate 1 API Hit</button>
+              <button type="button" class="btn btn-danger" data-rate="drain">Drain Limit to 0/${state.rateLimitMax}</button>
+              <button type="button" class="btn" data-rate="reset">Reset Limit ${state.rateLimitMax}/${state.rateLimitMax}</button>
+            </div>
+          </div>
+          <div class="sub-row">
+            <span class="sub-label">Browser GPS (navigator.geolocation)</span>
+            <div class="btn-row">
+              <button type="button" class="btn ${state.gpsLocation ? "selected-blue" : ""}" data-gps="allow">GPS Allowed (30.0444, 31.2357)</button>
+              <button type="button" class="btn ${!state.gpsLocation ? "selected-amber" : ""}" data-gps="block">GPS Blocked (null)</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- GROUP B: '+' MENU SPECIALIZED MODE -->
+        <div class="control-group">
+          <div class="group-title">
+            <span>Group B: '+' Menu Specialized Mode</span>
+            <span class="group-sub">Mutually exclusive active pill</span>
+          </div>
+          <div class="btn-row">
+            ${AGENT_IDS.map(
+              (id) => `
+                <button type="button" class="btn ${state.activeAgentId === id ? "selected-blue" : ""}" data-agent="${id}">
+                  ${esc(AGENTS[id].label)}
+                </button>
+              `
+            ).join("")}
+          </div>
+        </div>
+
+        <!-- GROUP C: INDEPENDENT ON/OFF CAPABILITY TOGGLES -->
+        <div class="control-group">
+          <div class="group-title">
+            <span>Group C: Independent ON/OFF Capability Toggles</span>
+            <span class="group-sub">Combine freely across any agent</span>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn toggle-btn ${state.toggles.voice_reply ? "is-on" : ""}" data-toggle="voice_reply">
+              <span>06 Voice Reply</span>
+              <span class="toggle-dot">${state.toggles.voice_reply ? "ON" : "OFF"}</span>
+            </button>
+            <button type="button" class="btn toggle-btn ${state.toggles.rag ? "is-on" : ""}" data-toggle="rag">
+              <span>07 RAG Docs (Panel)</span>
+              <span class="toggle-dot">${state.toggles.rag ? "ON" : "OFF"}</span>
+            </button>
+            <button type="button" class="btn toggle-btn ${state.toggles.web_search ? "is-on" : ""}" data-toggle="web_search">
+              <span>08 Web Search</span>
+              <span class="toggle-dot">${state.toggles.web_search ? "ON" : "OFF"}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- GROUP D: DEDICATED UPLOAD & VOICE ENDPOINTS -->
+        <div class="control-group">
+          <div class="group-title">
+            <span>Group D: Dedicated Upload &amp; Voice Endpoints</span>
+            <span class="group-sub">Executed before /api/chat</span>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn" id="btnUploadRag">POST /api/rag/upload (Add PDF)</button>
+            <button type="button" class="btn btn-sm" id="btnClearRag" ${state.ragDocs.length === 0 ? "disabled" : ""}>Clear RAG Docs (${state.ragDocs.length})</button>
+            <button type="button" class="btn" id="btnUploadPhoto">POST /api/upload (Attach Food Photo)</button>
+            <button type="button" class="btn btn-sm" id="btnClearPhotos" ${state.attachments.length === 0 ? "disabled" : ""}>Clear Attachments (${state.attachments.length})</button>
+            <button type="button" class="btn btn-warn" id="btnRecordVoice">Record Voice -&gt; POST /api/voice/transcribe</button>
+          </div>
+        </div>
+
+        <!-- GROUP E: DISPATCH TO FLASK POST /api/chat & FAULT INJECTION -->
+        <div class="control-group">
+          <div class="group-title">
+            <span>Group E: Dispatch to Flask POST /api/chat &amp; Fault Injection</span>
+            <span class="group-sub">Lifecycle: ${esc(state.requestStatus)}</span>
+          </div>
+          <div class="prompt-row">
+            <input
+              type="text"
+              id="quickPromptInput"
+              class="prompt-input"
+              value="${esc(state.draftMessage)}"
+              placeholder="Type a message to send to Flask /api/chat..."
+            />
+            <button type="button" class="btn btn-primary" id="btnSendChat">Send -&gt; POST /api/chat</button>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-warn" id="btnSlowChat">Trigger Slow Request (1.5s) to Test Mid-Flight Mode Switch</button>
+            <button type="button" class="btn btn-danger" id="btnInject500">Inject Flask 500 Error</button>
+            <button type="button" class="btn btn-danger" id="btnEmpty400">Simulate Empty Message (400)</button>
+          </div>
+        </div>
+
+        ${renderMiniThreadHtml()}
+      `;
+
+      // Bind Free-Play Events
+      container.querySelectorAll("[data-auth]").forEach((b) =>
+        b.addEventListener("click", () => dispatch({ type: "SET_AUTH_TIER", tier: b.dataset.auth }))
+      );
+      container.querySelectorAll("[data-rate]").forEach((b) =>
+        b.addEventListener("click", () => dispatch({ type: "ADJUST_RATE_LIMIT", mode: b.dataset.rate }))
+      );
+      container.querySelectorAll("[data-gps]").forEach((b) =>
+        b.addEventListener("click", () => dispatch({ type: "SET_GPS", allowed: b.dataset.gps === "allow" }))
+      );
+      container.querySelectorAll("[data-agent]").forEach((b) =>
+        b.addEventListener("click", () => dispatch({ type: "SWITCH_AGENT", agentId: b.dataset.agent }))
+      );
+      container.querySelectorAll("[data-toggle]").forEach((b) =>
+        b.addEventListener("click", () => dispatch({ type: "TOGGLE_CAPABILITY", key: b.dataset.toggle }))
+      );
+      container.querySelectorAll("[data-switch-thread]").forEach((b) =>
+        b.addEventListener("click", () => dispatch({ type: "SWITCH_AGENT", agentId: b.dataset.switchThread }))
+      );
+
+      document.getElementById("btnUploadRag").addEventListener("click", simulateRagUpload);
+      document.getElementById("btnClearRag").addEventListener("click", () => dispatch({ type: "CLEAR_RAG_DOCS" }));
+      document.getElementById("btnUploadPhoto").addEventListener("click", simulatePhotoUpload);
+      document.getElementById("btnClearPhotos").addEventListener("click", () => dispatch({ type: "CLEAR_ATTACHMENTS" }));
+      document.getElementById("btnRecordVoice").addEventListener("click", () => simulateVoiceTranscribe());
+
+      const inputEl = document.getElementById("quickPromptInput");
+      inputEl.addEventListener("input", (e) => {
+        state.draftMessage = e.target.value;
+        // Update Flask request preview & raw JSON live without stealing focus
+        renderPayloadAndRawOnly();
+      });
+      inputEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          sendChatRequest();
+        }
+      });
+
+      document.getElementById("btnSendChat").addEventListener("click", () => sendChatRequest());
+      document.getElementById("btnSlowChat").addEventListener("click", () => sendChatRequest({ slow: true }));
+      document.getElementById("btnInject500").addEventListener("click", () => sendChatRequest({ inject500: true }));
+      document.getElementById("btnEmpty400").addEventListener("click", () => sendChatRequest({ forceEmpty: true }));
+
+      if (keepFocus) {
+        inputEl.focus();
+        if (selStart !== null && selEnd !== null) {
+          inputEl.setSelectionRange(selStart, selEnd);
+        }
+      }
+
+      const miniBox = document.getElementById("miniThreadBox");
+      if (miniBox) miniBox.scrollTop = miniBox.scrollHeight;
+    }
+
+    function renderWalkthroughTab(wtId) {
+      const container = document.getElementById("driverContent");
+      const wt = WALKTHROUGHS[wtId];
+      const prog = state.walkthroughProgress[wtId];
+      const nextStepIdx = wt.steps.findIndex((_, i) => !prog.completedSteps.includes(i));
+      const allDone = nextStepIdx === -1;
+
+      const activeObservationStep =
+        prog.lastStepIndex !== null ? wt.steps[prog.lastStepIndex] : null;
+
+      container.innerHTML = `
+        <div class="wt-intro">
+          <h3>${esc(wt.title)}</h3>
+          <p>${esc(wt.summary)}</p>
+          <p class="wt-question">${esc(wt.question)}</p>
+        </div>
+
+        <div class="wt-actions">
+          <button type="button" class="btn btn-primary" id="btnRunNextStep" ${allDone ? "disabled" : ""}>
+            ${allDone ? "All Steps Completed" : `Run Next Step (Step ${nextStepIdx + 1})`}
+          </button>
+          <button type="button" class="btn" id="btnResetWt">Reset Walkthrough</button>
+          <span class="badge badge-idle">${prog.completedSteps.length} / ${wt.steps.length} steps run</span>
+        </div>
+
+        <div class="wt-steps-list">
+          ${wt.steps
+            .map((step, idx) => {
+              const isRan = prog.completedSteps.includes(idx);
+              const isCurrent = prog.lastStepIndex === idx;
+              const cls = isCurrent ? "current" : isRan ? "ran" : "";
+              return `
+                <div class="wt-step ${cls}" data-step-idx="${idx}" role="button" tabindex="0">
+                  <div class="wt-num">${isRan ? "✓" : idx + 1}</div>
+                  <div class="wt-step-body">
+                    <div class="wt-step-title">Step ${idx + 1}: ${esc(step.title)}</div>
+                    <div class="wt-step-desc">${esc(step.desc)}</div>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+
+        <div class="wt-verdict-box">
+          <div class="wt-verdict-title">Edge-Case Observation / Design Verdict Prompt</div>
+          ${
+            activeObservationStep
+              ? `
+                <p class="wt-verdict-obs"><strong>Step ${prog.lastStepIndex + 1} Observed:</strong> ${esc(activeObservationStep.observation)}</p>
+                <p class="wt-verdict-prompt">${esc(activeObservationStep.verdict)}</p>
+              `
+              : `
+                <p class="wt-verdict-obs">Click <strong>Run Next Step</strong> or click any individual step above to execute real actions through the state machine reducer and inspect live state diffs on the right.</p>
+              `
+          }
+        </div>
+
+        <div style="margin-top: 12px;">
+          ${renderMiniThreadHtml()}
+        </div>
+      `;
+
+      const runStep = (idx) => {
+        const step = wt.steps[idx];
+        if (!step) return;
+        dispatch({ type: "MARK_WT_STEP", wtId, stepIndex: idx });
+        step.run();
+      };
+
+      const btnNext = document.getElementById("btnRunNextStep");
+      if (btnNext && !allDone) {
+        btnNext.addEventListener("click", () => runStep(nextStepIdx));
+      }
+
+      document.getElementById("btnResetWt").addEventListener("click", () => {
+        dispatch({ type: "RESET_ALL" });
+        dispatch({ type: "RESET_WT", wtId });
+      });
+
+      container.querySelectorAll(".wt-step").forEach((el) => {
+        const idx = Number(el.dataset.stepIdx);
+        el.addEventListener("click", () => runStep(idx));
+        el.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            runStep(idx);
+          }
+        });
+      });
+
+      container.querySelectorAll("[data-switch-thread]").forEach((b) =>
+        b.addEventListener("click", () => dispatch({ type: "SWITCH_AGENT", agentId: b.dataset.switchThread }))
+      );
+
+      const miniBox = document.getElementById("miniThreadBox");
+      if (miniBox) miniBox.scrollTop = miniBox.scrollHeight;
+    }
+
+    function renderInspector() {
+      // 1. Visual State Badges Row
+      document.getElementById("stepCounterPill").textContent = `Transitions: ${state.transitionCount}`;
+
+      const lifecycleCls = `badge-${state.requestStatus}`;
+      const authCls =
+        state.authTier === "google_oauth"
+          ? "badge-oauth"
+          : state.authTier === "demo_sandbox"
+          ? "badge-sandbox"
+          : "badge-public";
+
+      const ratePct = Math.round((state.rateLimitRemaining / state.rateLimitMax) * 100);
+      const rateColor =
+        state.rateLimitRemaining === 0
+          ? "#ef4444"
+          : ratePct <= 40
+          ? "#f59e0b"
+          : "#10b981";
+
+      const activeTogglesList = Object.entries(state.toggles)
+        .filter(([, on]) => on)
+        .map(([k]) => k);
+
+      const agentPanel = AGENTS[state.activeAgentId].panel;
+      const conflictHtml = state.rightPanelConflict
+        ? `
+          <span class="badge badge-conflict">PANEL CONFLICT</span>
+          <div class="panel-subtabs">
+            <button type="button" class="panel-subtab ${state.rightPanel === agentPanel ? "active" : ""}" data-subtab="${agentPanel}">
+              Show ${esc(agentPanel)}
+            </button>
+            <button type="button" class="panel-subtab ${state.rightPanel === "rag_docs" ? "active" : ""}" data-subtab="rag_docs">
+              Show rag_docs
+            </button>
+          </div>
+        `
+        : "";
+
+      const badgesGrid = document.getElementById("stateBadgesGrid");
+      badgesGrid.innerHTML = `
+        <div class="stat-tile">
+          <div class="stat-label">Request Lifecycle</div>
+          <span class="badge ${lifecycleCls}">${esc(state.requestStatus)}</span>
+          ${
+            state.inFlightRequest
+              ? `<div style="font-size:10.5px;color:#1d4ed8;margin-top:4px;font-family:var(--font-mono);">in-flight -&gt; ${esc(state.inFlightRequest.targetAgentId)}</div>`
+              : ""
+          }
+        </div>
+
+        <div class="stat-tile">
+          <div class="stat-label">Auth Tier</div>
+          <span class="badge ${authCls}">${esc(state.authTier)}</span>
+        </div>
+
+        <div class="stat-tile span-2">
+          <div class="stat-label">
+            <span>IP Rate Limit Quota</span>
+            <span style="font-family:var(--font-mono);color:#0f172a;">${state.rateLimitRemaining} / ${state.rateLimitMax} remaining</span>
+          </div>
+          <div class="rate-bar-track">
+            <div class="rate-bar-fill" style="width:${ratePct}%;background:${rateColor};"></div>
+          </div>
+        </div>
+
+        <div class="stat-tile">
+          <div class="stat-label">Active Mode &amp; Toggles</div>
+          <div style="display:flex;flex-wrap:wrap;gap:4px;">
+            <span class="badge badge-thinking">${esc(state.activeAgentId)}</span>
+            ${
+              activeTogglesList.length
+                ? activeTogglesList.map((t) => `<span class="badge badge-oauth">${esc(t)}</span>`).join("")
+                : `<span class="badge badge-idle">toggles: none</span>`
+            }
+          </div>
+        </div>
+
+        <div class="stat-tile">
+          <div class="stat-label">
+            <span>Right Panel State</span>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+            <span class="badge ${state.rightPanel === "closed" ? "badge-idle" : "badge-uploading"}">${esc(state.rightPanel)}</span>
+            ${conflictHtml}
+          </div>
+        </div>
+      `;
+
+      badgesGrid.querySelectorAll("[data-subtab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          dispatch({ type: "SET_PANEL_SUBTAB", panel: btn.dataset.subtab });
+        });
+      });
+
+      // 2. Live Edge-Case Alerts
+      const alerts = detectEdgeCaseAlerts(state);
+      const alertCountBadge = document.getElementById("alertCountBadge");
+      alertCountBadge.textContent = `${alerts.length} Active`;
+      alertCountBadge.className = `badge ${alerts.length > 0 ? "badge-transcribing" : "badge-oauth"}`;
+
+      const alertsEl = document.getElementById("edgeCaseAlerts");
+      alertsEl.innerHTML =
+        alerts.length === 0
+          ? `<div class="alert-item alert-ok">All invariants healthy — no active edge-case conflicts detected.</div>`
+          : alerts
+              .map(
+                (a) =>
+                  `<div class="alert-item alert-${a.level}"><span>${a.level === "danger" ? "⛔" : a.level === "warn" ? "⚠️" : "ℹ️"}</span><span>${esc(a.text)}</span></div>`
+              )
+              .join("");
+
+      // 3. Exact Next Flask Request Preview & 5. Raw State JSON
+      renderPayloadAndRawOnly();
+
+      // 4. State Transition Log
+      const logEl = document.getElementById("transitionLogList");
+      if (state.transitionLog.length === 0) {
+        logEl.innerHTML = `<div class="empty-thread">No transitions yet. Click any Free-Play control or Walkthrough step to record state diffs.</div>`;
+      } else {
+        logEl.innerHTML = state.transitionLog
+          .map((entry) => {
+            const httpCls = entry.httpStatus ? `http-${entry.httpStatus}` : "http-local";
+            const httpTxt = entry.httpStatus ? `HTTP ${entry.httpStatus}` : "STATE";
+            const diffsHtml =
+              entry.diffs.length > 0
+                ? `<div class="log-diffs">${entry.diffs
+                    .map(
+                      (d) =>
+                        `<div><strong>${esc(d.field)}:</strong> <span class="diff-old">${esc(d.oldVal)}</span> -&gt; <span class="diff-new">${esc(d.newVal)}</span></div>`
+                    )
+                    .join("")}</div>`
+                : "";
+            return `
+              <div class="log-entry ${entry.raceHandled ? "race-ok" : ""}">
+                <div class="log-head">
+                  <span class="log-action">#${entry.step} ${esc(entry.action)}</span>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="http-badge ${httpCls}">${esc(entry.endpoint)} · ${httpTxt}</span>
+                    <span class="log-time">${esc(entry.time)}</span>
+                  </div>
+                </div>
+                ${
+                  entry.raceHandled
+                    ? `<div class="log-race-banner">RACE CONDITION HANDLED: Response routed to original agent thread</div>`
+                    : ""
+                }
+                ${entry.note ? `<div class="log-note">${esc(entry.note)}</div>` : ""}
+                ${diffsHtml}
+              </div>
+            `;
+          })
+          .join("");
+      }
+    }
+
+    function renderPayloadAndRawOnly() {
+      document.getElementById("flaskPayloadPreview").textContent = JSON.stringify(
+        buildChatPayload(),
+        null,
+        2
+      );
+
+      // Show clean raw in-memory state (omit bulky transitionLog array to keep JSON readable, show log length)
+      const { transitionLog, ...stateTree } = state;
+      document.getElementById("rawStateJson").textContent = JSON.stringify(
+        { ...stateTree, transitionLogCount: transitionLog.length },
+        null,
+        2
+      );
+    }
+
+    function renderAll() {
+      renderTabs();
+      if (state.activeTab === "freeplay") {
+        renderFreePlayTab();
+      } else {
+        renderWalkthroughTab(state.activeTab);
+      }
+      renderInspector();
+    }
+
+    // -------------------------------------------------------------------------
+    // 11. GLOBAL BUTTON BINDINGS & BOOTSTRAP
+    // -------------------------------------------------------------------------
+    document.getElementById("btnResetAll").addEventListener("click", () => {
+      dispatch({ type: "RESET_ALL" });
+    });
+
+    document.getElementById("btnClearLog").addEventListener("click", () => {
+      dispatch({ type: "CLEAR_LOG" });
+    });
+
+    // Initial render
+    renderAll();
+  </script>
+</body>
+</html>

@@ -1,0 +1,235 @@
+import type {
+  AgentId,
+  Artifact,
+  AuthMode,
+  ErrorClass,
+  ModelCapabilities,
+  ModelProfile,
+  ModelRuntime,
+  ModelTier,
+  ThreadRecord,
+  VisitorIdentity,
+} from './domain';
+
+export interface ApiErrorPayload {
+  code: string;
+  message: string;
+  detail?: string;
+  id_correlation?: string;
+  suggested_fallback_model_id?: string;
+  error_class?: ErrorClass;
+}
+
+export interface AuthMeDto {
+  owner_type: AuthMode;
+  owner_id: string;
+  display_name?: string;
+  email?: string;
+  avatar_url?: string;
+  quota?: {
+    turns_used: number;
+    turns_limit: number;
+    threads_used: number;
+    threads_limit: number;
+    window_hours: number;
+  } | null;
+}
+
+export interface ModelProfileDto {
+  id: string;
+  name: string;
+  provider: string;
+  tier: ModelTier;
+  runtime?: ModelRuntime;
+  available?: boolean;
+  capabilities: ModelCapabilities;
+  context_window: string;
+  badge?: string;
+}
+
+export interface LocalRuntimeInfoDto {
+  status: 'online' | 'offline';
+  engine?: string;
+  cached_at?: string;
+}
+
+export interface ModelsResponseDto {
+  cloud: ModelProfileDto[];
+  local: ModelProfileDto[];
+  local_runtime: LocalRuntimeInfoDto;
+}
+
+export interface ModelsCatalog {
+  cloud: ModelProfile[];
+  local: ModelProfile[];
+  localRuntime: {
+    status: 'online' | 'offline';
+    engine?: string;
+    cachedAt?: string;
+  };
+}
+
+export interface TurnDto {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  created_at: string;
+  model_id?: string;
+  model_name?: string;
+  model_tier?: ModelTier;
+  latency_ms?: number;
+  agent_id?: AgentId;
+  artifacts?: Artifact[];
+}
+
+export interface ThreadDto {
+  id: string;
+  title: string;
+  is_title_custom?: boolean;
+  agent_id: AgentId;
+  owner_type: AuthMode;
+  owner_id: string;
+  is_pinned: boolean;
+  created_at: string;
+  updated_at: string;
+  merged_from_visitor?: boolean;
+  turns?: TurnDto[];
+}
+
+export interface ThreadsListResponseDto {
+  threads: ThreadDto[];
+}
+
+export interface ThreadUpdateRequestDto {
+  title?: string;
+  is_pinned?: boolean;
+}
+
+export interface ChatRequestDto {
+  thread_id?: string;
+  agent_id: AgentId;
+  model_id: string;
+  message: string;
+  toggles: {
+    web_search: boolean;
+    rag: boolean;
+    voice_auto_speak: boolean;
+  };
+  attachment_ids?: string[];
+  location?: {
+    latitude: number;
+    longitude: number;
+  };
+}
+
+export type ChatSseEvent =
+  | {
+      type: 'turn.started';
+      thread_id: string;
+      turn_id: string;
+      id_correlation: string;
+    }
+  | {
+      type: 'token.delta';
+      delta: string;
+    }
+  | {
+      type: 'artifact.ready';
+      artifact: Artifact;
+    }
+  | {
+      type: 'turn.completed';
+      thread_id: string;
+      turn: TurnDto;
+      refined_title?: string;
+    }
+  | {
+      type: 'turn.failed';
+      code: string;
+      message: string;
+      error_class: ErrorClass;
+      suggested_fallback_model_id?: string;
+    };
+
+export interface UploadResponseDto {
+  id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  url?: string;
+}
+
+export interface RagUploadResponseDto {
+  id: string;
+  name: string;
+  pages: number;
+  chunks: number;
+  size: string;
+  status: 'indexing' | 'ready' | 'failed';
+}
+
+export interface VoiceTranscribeResponseDto {
+  transcript: string;
+  language?: string;
+  duration_ms?: number;
+}
+
+export function mapAuthMeDto(dto: AuthMeDto): VisitorIdentity {
+  return {
+    ownerType: dto.owner_type,
+    ownerId: dto.owner_id,
+    displayName: dto.display_name,
+    email: dto.email,
+    avatarUrl: dto.avatar_url,
+    quota: dto.quota
+      ? {
+          turnsUsed: dto.quota.turns_used,
+          turnsLimit: dto.quota.turns_limit,
+          threadsUsed: dto.quota.threads_used,
+          threadsLimit: dto.quota.threads_limit,
+          windowHours: dto.quota.window_hours,
+        }
+      : null,
+  };
+}
+
+export function mapModelProfileDto(dto: ModelProfileDto): ModelProfile {
+  return {
+    id: dto.id,
+    name: dto.name,
+    provider: dto.provider,
+    tier: dto.tier,
+    runtime: dto.runtime,
+    available: dto.available ?? true,
+    capabilities: dto.capabilities,
+    contextWindow: dto.context_window,
+    badge: dto.badge,
+  };
+}
+
+export function mapThreadDto(dto: ThreadDto): ThreadRecord {
+  return {
+    id: dto.id,
+    title: dto.title,
+    isTitleCustom: dto.is_title_custom,
+    agentId: dto.agent_id,
+    ownerType: dto.owner_type,
+    ownerId: dto.owner_id,
+    isPinned: dto.is_pinned,
+    createdAt: dto.created_at,
+    updatedAt: dto.updated_at,
+    mergedFromVisitor: dto.merged_from_visitor,
+    messages: (dto.turns ?? []).map((turn) => ({
+      id: turn.id,
+      role: turn.role,
+      content: turn.content,
+      timestamp: turn.created_at,
+      modelId: turn.model_id,
+      modelName: turn.model_name,
+      modelTier: turn.model_tier,
+      latencyMs: turn.latency_ms,
+      agentId: turn.agent_id,
+      artifacts: turn.artifacts,
+    })),
+  };
+}

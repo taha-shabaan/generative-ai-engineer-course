@@ -12,3 +12,5 @@ instance/
 *.sqlite3
 chroma/
 .DS_Store
+node_modules/
+dist/
