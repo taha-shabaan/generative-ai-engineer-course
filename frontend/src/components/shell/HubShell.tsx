@@ -4,6 +4,8 @@ import {
   Code2,
   FileText,
   Lock,
+  LogIn,
+  LogOut,
   Menu,
   Moon,
   PanelRightClose,
@@ -14,10 +16,17 @@ import {
   Table2,
   X,
 } from 'lucide-react';
-import { fetchAuthMe } from '../../api/auth';
+import {
+  buildSupabaseGoogleOAuthUrl,
+  extractOAuthAccessTokenFromHash,
+  fetchAuthMe,
+  logoutUser,
+  signInWithGoogleToken,
+} from '../../api/auth';
 import { fetchModels, refreshLocalModels } from '../../api/models';
 import { deleteThread, fetchThreads, updateThread } from '../../api/threads';
 import { getAgentMeta, SPECIALIZED_AGENTS } from '../../config/agents';
+import { envConfig } from '../../config/env';
 import { getHubTheme } from '../../styles/themes';
 import type { ModelsCatalog } from '../../types/api';
 import type {
@@ -63,6 +72,7 @@ export function HubShell() {
   const [isRightPanelOpen, setIsRightPanelOpen] = useState(false);
   const [activePanelTab, setActivePanelTab] = useState<RightPanelTab>('sheets');
   const [draftPrompt, setDraftPrompt] = useState('');
+  const [isAuthBusy, setIsAuthBusy] = useState(false);
   const searchMountedRef = useRef(false);
 
   const theme = getHubTheme(themeMode);
@@ -77,18 +87,6 @@ export function HubShell() {
 
   useEffect(() => {
     let cancelled = false;
-    fetchAuthMe()
-      .then((data) => {
-        if (!cancelled) {
-          setIdentity(data);
-          setIdentityError(null);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setIdentityError(err instanceof Error ? err.message : 'Unable to load visitor identity');
-        }
-      });
 
     fetchModels()
       .then((catalog) => {
@@ -105,15 +103,44 @@ export function HubShell() {
         // Keep empty catalog if /api/models is temporarily unreachable
       });
 
-    fetchThreads()
-      .then((items) => {
-        if (!cancelled) {
-          setThreads(items);
+    const bootstrapSession = async () => {
+      const oauthToken = extractOAuthAccessTokenFromHash(window.location.hash);
+      if (oauthToken) {
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+        try {
+          await signInWithGoogleToken(oauthToken);
+        } catch (err) {
+          if (!cancelled) {
+            setIdentityError(err instanceof Error ? err.message : 'Google OAuth sign-in failed');
+          }
         }
-      })
-      .catch(() => {
-        // Non-blocking on initial shell mount if thread endpoint is unavailable
-      });
+      }
+
+      fetchAuthMe()
+        .then((data) => {
+          if (!cancelled) {
+            setIdentity(data);
+            setIdentityError(null);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setIdentityError(err instanceof Error ? err.message : 'Unable to load visitor identity');
+          }
+        });
+
+      fetchThreads()
+        .then((items) => {
+          if (!cancelled) {
+            setThreads(items);
+          }
+        })
+        .catch(() => {
+          // Non-blocking on initial shell mount if thread endpoint is unavailable
+        });
+    };
+
+    void bootstrapSession();
 
     return () => {
       cancelled = true;
@@ -165,6 +192,30 @@ export function HubShell() {
 
   const toggleTheme = () => {
     setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  };
+
+  const handleGoogleSignIn = () => {
+    if (!envConfig.supabaseUrl) {
+      setIdentityError('Configure VITE_SUPABASE_URL to enable Google OAuth.');
+      return;
+    }
+    window.location.assign(buildSupabaseGoogleOAuthUrl(envConfig.supabaseUrl, window.location.href));
+  };
+
+  const handleSignOut = async () => {
+    setIsAuthBusy(true);
+    try {
+      await logoutUser();
+      const [nextIdentity, nextThreads] = await Promise.all([fetchAuthMe(), fetchThreads()]);
+      setIdentity(nextIdentity);
+      setThreads(nextThreads);
+      setActiveThreadId(null);
+      setIdentityError(null);
+    } catch (err) {
+      setIdentityError(err instanceof Error ? err.message : 'Unable to sign out');
+    } finally {
+      setIsAuthBusy(false);
+    }
   };
 
   const handleSelectThread = (threadId: string) => {
@@ -331,20 +382,47 @@ export function HubShell() {
               </span>
             </div>
 
-            {quota ? (
-              <div className={`mt-2 space-y-1 ${theme.mutedText}`}>
-                <div className="flex items-center justify-between">
-                  <span>Turns</span>
-                  <span data-testid="quota-turns">
-                    {quota.turnsUsed} / {quota.turnsLimit} turns · {quota.windowHours}h
-                  </span>
+            {identity?.ownerType === 'oauth' ? (
+              <div className={`mt-2 space-y-2 ${theme.mutedText}`}>
+                <div className="truncate">
+                  <p className="font-medium text-inherit">{identity.displayName || 'Signed in'}</p>
+                  {identity.email && <p className="truncate text-[11px] opacity-80">{identity.email}</p>}
                 </div>
-                <div className="flex items-center justify-between">
-                  <span>Active threads</span>
-                  <span data-testid="quota-threads">
-                    {quota.threadsUsed} / {quota.threadsLimit} threads
-                  </span>
+                <button
+                  type="button"
+                  disabled={isAuthBusy}
+                  onClick={() => void handleSignOut()}
+                  className={`flex w-full items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${theme.pillIdle}`}
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>Sign out</span>
+                </button>
+              </div>
+            ) : quota ? (
+              <div className={`mt-2 space-y-2 ${theme.mutedText}`}>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span>Turns</span>
+                    <span data-testid="quota-turns">
+                      {quota.turnsUsed} / {quota.turnsLimit} turns · {quota.windowHours}h
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>Active threads</span>
+                    <span data-testid="quota-threads">
+                      {quota.threadsUsed} / {quota.threadsLimit} threads
+                    </span>
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  disabled={isAuthBusy}
+                  onClick={handleGoogleSignIn}
+                  className={`flex w-full items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${theme.pillIdle}`}
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  <span>Sign in with Google</span>
+                </button>
               </div>
             ) : identityError ? (
               <p className="mt-2 text-amber-400">{identityError}</p>

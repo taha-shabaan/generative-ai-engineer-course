@@ -1,6 +1,7 @@
 export interface FrontendEnvConfig {
   apiBaseUrl: string;
   enableAudioTts: boolean;
+  supabaseUrl: string;
 }
 
 function parseBooleanFlag(rawValue: string | undefined, defaultValue: boolean): boolean {
@@ -44,6 +45,7 @@ export function loadEnvConfig(
   return {
     apiBaseUrl: normalizeApiBaseUrl(rawEnv.VITE_API_BASE_URL),
     enableAudioTts: parseBooleanFlag(rawEnv.VITE_ENABLE_AUDIO_TTS, true),
+    supabaseUrl: normalizeApiBaseUrl(rawEnv.VITE_SUPABASE_URL),
   };
 }
 
