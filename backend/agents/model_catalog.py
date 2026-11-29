@@ -257,3 +257,41 @@ def get_models_catalog(force_refresh: bool = False) -> dict[str, Any]:
         'local': probed['local'],
         'local_runtime': probed['local_runtime'],
     }
+
+
+AGENT_CAPABILITY_REQUIREMENTS: dict[str, dict[str, bool]] = {
+    'general': {'tools': False, 'vision': False},
+    'weather': {'tools': True, 'vision': False},
+    'email': {'tools': True, 'vision': False},
+    'sheets': {'tools': True, 'vision': False},
+    'food': {'tools': False, 'vision': True},
+    'image': {'tools': False, 'vision': False},
+    'coding': {'tools': True, 'vision': False},
+}
+
+
+def get_agent_requirements(agent_id: str) -> dict[str, bool]:
+    """Return the capability requirements for a Specialized Agent."""
+    return AGENT_CAPABILITY_REQUIREMENTS.get(agent_id, {'tools': False, 'vision': False})
+
+
+def find_suggested_fallback(
+    catalog: dict[str, Any],
+    requires_tools: bool = False,
+    requires_vision: bool = False,
+) -> str | None:
+    """Find the closest available Model Profile matching required capabilities."""
+    candidates = list(catalog.get('cloud', []))
+    if catalog.get('local_runtime', {}).get('status') == 'online':
+        candidates.extend(catalog.get('local', []))
+
+    for profile in candidates:
+        if not profile.get('available', False):
+            continue
+        caps = profile.get('capabilities', {})
+        if requires_tools and not caps.get('tools', False):
+            continue
+        if requires_vision and not caps.get('vision', False):
+            continue
+        return str(profile['id'])
+    return None

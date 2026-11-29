@@ -1,0 +1,367 @@
+import re
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from typing import Any
+
+from django.db.models import F
+
+from agents.identity import GUEST_THREADS_LIMIT, GUEST_TURNS_LIMIT
+from agents.llm_factory import stream_chat_completion
+from agents.model_catalog import (
+    find_suggested_fallback,
+    get_agent_requirements,
+    get_models_catalog,
+)
+from agents.models import HubUser, Thread, Turn
+
+
+class TurnValidationError(Exception):
+    """Domain pre-flight error raised before SSE streaming begins."""
+
+    def __init__(
+        self,
+        *,
+        code: str,
+        message: str,
+        status: int,
+        error_class: str = 'permanent',
+        suggested_fallback_model_id: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+        self.error_class = error_class
+        self.suggested_fallback_model_id = suggested_fallback_model_id
+
+
+@dataclass(frozen=True)
+class PreparedTurn:
+    """Immutable state snapshot produced by TurnRunner.prepare_turn."""
+
+    thread: Thread
+    history: list[dict[str, str]]
+    model_profile: dict[str, Any]
+    suggested_fallback: str | None
+    is_turn_one: bool
+    assistant_turn_id: uuid.UUID
+    agent_id: str
+    message: str
+    toggles: dict[str, Any]
+    location: dict[str, Any] | None
+    attachment_ids: list[str]
+
+
+def serialize_turn(turn: Turn) -> dict[str, Any]:
+    """Serialize a Turn ORM row into the frontend TurnDto shape."""
+    return {
+        'id': str(turn.id),
+        'role': turn.role,
+        'content': turn.content,
+        'model_id': turn.model_profile_id,
+        'model_name': turn.model_name,
+        'model_tier': turn.model_tier,
+        'latency_ms': turn.latency_ms,
+        'toggles': turn.toggles,
+        'artifacts': turn.artifacts,
+        'created_at': turn.created_at.isoformat(),
+    }
+
+
+def refine_thread_title(first_message: str, assistant_reply: str = '') -> str:
+    """Refine a Turn-1 message into a concise 4-6 word summary title."""
+    _ = assistant_reply
+    cleaned = re.sub(r'\s+', ' ', first_message).strip()
+    if not cleaned:
+        return 'New chat'
+    words = [word.strip('.,!?;:"\'()[]{}') for word in cleaned.split(' ')]
+    words = [word for word in words if word]
+    if not words:
+        return 'New chat'
+    summary_words = words[:6]
+    title = ' '.join(summary_words)
+    if len(title) > 60:
+        title = title[:57].rstrip() + '...'
+    return title[0].upper() + title[1:] if len(title) > 1 else title.upper()
+
+
+class TurnRunner:
+    """Deep module owning Turn pre-flight, persistence, streaming, and title refinement."""
+
+    def __init__(
+        self,
+        *,
+        catalog_provider: Callable[[], dict[str, Any]] = get_models_catalog,
+        completion_streamer: Callable[..., Iterator[dict[str, Any]]] = stream_chat_completion,
+        title_refiner: Callable[[str, str], str] = refine_thread_title,
+    ) -> None:
+        self._catalog_provider = catalog_provider
+        self._completion_streamer = completion_streamer
+        self._title_refiner = title_refiner
+
+    def prepare_turn(self, *, hub_user: HubUser, payload: dict[str, Any]) -> PreparedTurn:
+        """Validate thread, Guest Sandbox quota, and Model Profile; persist user Turn."""
+        agent_id = str(payload.get('agent_id') or '').strip()
+        message = str(payload.get('message') or '').strip()
+        if not agent_id or not message:
+            raise TurnValidationError(
+                code='INVALID_REQUEST',
+                message='Both agent_id and message are required.',
+                status=400,
+            )
+
+        thread_id = payload.get('thread_id')
+        thread: Thread | None = None
+        if thread_id:
+            thread = Thread.objects.filter(thread_id=thread_id, owner=hub_user).first()
+            if thread is None:
+                raise TurnValidationError(
+                    code='THREAD_NOT_FOUND',
+                    message='Thread not found.',
+                    status=404,
+                )
+            if thread.agent_id != agent_id:
+                raise TurnValidationError(
+                    code='IMMUTABLE_AGENT_BINDING',
+                    message='A Thread cannot change its Specialized Agent after creation.',
+                    status=400,
+                )
+
+        if hub_user.owner_type == HubUser.OWNER_PUBLIC:
+            if hub_user.turns_used_24h >= GUEST_TURNS_LIMIT:
+                raise TurnValidationError(
+                    code='RATE_LIMITED',
+                    message=f'Guest Sandbox is limited to {GUEST_TURNS_LIMIT} turns per 24 hours. Sign in with Google to continue.',
+                    status=429,
+                    error_class='transient',
+                )
+            if thread is None and hub_user.threads.count() >= GUEST_THREADS_LIMIT:
+                raise TurnValidationError(
+                    code='RATE_LIMITED',
+                    message=f'Guest Sandbox is limited to {GUEST_THREADS_LIMIT} active threads. Sign in with Google to continue.',
+                    status=429,
+                    error_class='transient',
+                )
+
+        raw_attachment_ids = payload.get('attachment_ids')
+        attachment_ids = (
+            [str(item).strip() for item in raw_attachment_ids if str(item).strip()]
+            if isinstance(raw_attachment_ids, list)
+            else []
+        )
+
+        model_id = str(payload.get('model_id') or payload.get('model_profile_id') or '').strip()
+        catalog = self._catalog_provider()
+        model_profile, suggested_fallback = self._validate_model_profile(
+            catalog=catalog,
+            model_id=model_id,
+            agent_id=agent_id,
+        )
+
+        toggles = payload.get('toggles') if isinstance(payload.get('toggles'), dict) else {}
+        location = payload.get('location') if isinstance(payload.get('location'), dict) else None
+
+        if thread is None:
+            thread = Thread.objects.create(
+                owner=hub_user,
+                agent_id=agent_id,
+                title=message[:48] or 'New chat',
+                is_title_custom=False,
+                last_model_profile_id=model_id,
+            )
+            is_turn_one = True
+        else:
+            is_turn_one = thread.turns.count() == 0
+            if is_turn_one and not thread.is_title_custom:
+                thread.title = message[:48] or 'New chat'
+            thread.last_model_profile_id = model_id
+            thread.save(update_fields=['title', 'last_model_profile_id', 'updated_at'])
+
+        history = [
+            {'role': t.role, 'content': t.content}
+            for t in thread.turns.order_by('created_at')
+        ]
+
+        Turn.objects.create(
+            thread=thread,
+            role=Turn.ROLE_USER,
+            content=message,
+            toggles=toggles,
+        )
+
+        if hub_user.owner_type == HubUser.OWNER_PUBLIC:
+            HubUser.objects.filter(pk=hub_user.pk).update(
+                turns_used_24h=F('turns_used_24h') + 1,
+            )
+
+        return PreparedTurn(
+            thread=thread,
+            history=history,
+            model_profile=model_profile,
+            suggested_fallback=suggested_fallback,
+            is_turn_one=is_turn_one,
+            assistant_turn_id=uuid.uuid4(),
+            agent_id=agent_id,
+            message=message,
+            toggles=toggles,
+            location=location,
+            attachment_ids=attachment_ids,
+        )
+
+    def stream_turn(
+        self,
+        prepared: PreparedTurn,
+        *,
+        correlation_id: str,
+    ) -> Iterator[dict[str, Any]]:
+        """Execute completion streaming, persist assistant Turn, and yield turn events."""
+        start_ts = time.monotonic()
+        yield {
+            'type': 'turn.started',
+            'thread_id': str(prepared.thread.thread_id),
+            'turn_id': str(prepared.assistant_turn_id),
+            'id_correlation': correlation_id,
+        }
+
+        chunks: list[str] = []
+        artifacts: list[dict[str, Any]] = []
+
+        try:
+            for event in self._completion_streamer(
+                model_profile=prepared.model_profile,
+                agent_id=prepared.agent_id,
+                message=prepared.message,
+                history=prepared.history,
+                toggles=prepared.toggles,
+                location=prepared.location,
+                attachment_ids=prepared.attachment_ids,
+            ):
+                event_type = event.get('type')
+                if event_type == 'token.delta':
+                    delta = str(event.get('delta', ''))
+                    if delta:
+                        chunks.append(delta)
+                        yield {'type': 'token.delta', 'delta': delta}
+                elif event_type == 'artifact.ready':
+                    artifact = event.get('artifact')
+                    if isinstance(artifact, dict):
+                        artifacts.append(artifact)
+                        yield {'type': 'artifact.ready', 'artifact': artifact}
+        except Exception as exc:
+            yield {
+                'type': 'turn.failed',
+                'code': 'STREAM_EXECUTION_FAILED',
+                'message': str(exc) or 'LLM execution failed mid-stream.',
+                'error_class': 'transient',
+                'suggested_fallback_model_id': prepared.suggested_fallback,
+            }
+            return
+
+        latency_ms = max(1, int((time.monotonic() - start_ts) * 1000))
+        full_content = ''.join(chunks)
+
+        assistant_turn = Turn.objects.create(
+            id=prepared.assistant_turn_id,
+            thread=prepared.thread,
+            role=Turn.ROLE_ASSISTANT,
+            content=full_content,
+            model_profile_id=prepared.model_profile['id'],
+            model_name=prepared.model_profile['name'],
+            model_tier=prepared.model_profile['tier'],
+            latency_ms=latency_ms,
+            toggles=prepared.toggles,
+            artifacts=artifacts,
+        )
+
+        refined_title: str | None = None
+        if prepared.is_turn_one and not prepared.thread.is_title_custom:
+            refined_title = self._title_refiner(prepared.message, full_content)
+            prepared.thread.title = refined_title
+            prepared.thread.save(update_fields=['title', 'updated_at'])
+        else:
+            prepared.thread.save(update_fields=['updated_at'])
+
+        completed_event: dict[str, Any] = {
+            'type': 'turn.completed',
+            'thread_id': str(prepared.thread.thread_id),
+            'turn': serialize_turn(assistant_turn),
+        }
+        if refined_title:
+            completed_event['refined_title'] = refined_title
+        yield completed_event
+
+    def _validate_model_profile(
+        self,
+        *,
+        catalog: dict[str, Any],
+        model_id: str,
+        agent_id: str,
+    ) -> tuple[dict[str, Any], str | None]:
+        cloud_map = {m['id']: m for m in catalog['cloud']}
+        local_map = {m['id']: m for m in catalog['local']}
+        local_status = catalog['local_runtime']['status']
+
+        reqs = get_agent_requirements(agent_id)
+        requires_tools = reqs['tools']
+        requires_vision = reqs['vision']
+        suggested_fallback = find_suggested_fallback(
+            catalog,
+            requires_tools=requires_tools,
+            requires_vision=requires_vision,
+        )
+
+        model_profile = cloud_map.get(model_id) or local_map.get(model_id)
+        if model_profile is None:
+            if model_id.startswith(('ollama/', 'local/')):
+                raise TurnValidationError(
+                    code='LOCAL_RUNTIME_OFFLINE',
+                    message='Local LLM runtime is offline. Start Ollama/LM Studio/vLLM or switch to a Cloud model.',
+                    status=503,
+                    error_class='transient',
+                    suggested_fallback_model_id=suggested_fallback,
+                )
+            raise TurnValidationError(
+                code='UNKNOWN_MODEL',
+                message=f'Unknown model_id: {model_id}',
+                status=400,
+                suggested_fallback_model_id=suggested_fallback,
+            )
+
+        if model_profile.get('tier') == 'local' and local_status == 'offline':
+            raise TurnValidationError(
+                code='LOCAL_RUNTIME_OFFLINE',
+                message='Local LLM runtime is offline. Switch to a Cloud model to continue.',
+                status=503,
+                error_class='transient',
+                suggested_fallback_model_id=suggested_fallback,
+            )
+
+        if not model_profile.get('available', False):
+            raise TurnValidationError(
+                code='MODEL_UNAVAILABLE',
+                message=f"Model '{model_profile['name']}' is not configured on the server.",
+                status=400,
+                suggested_fallback_model_id=suggested_fallback,
+            )
+
+        caps = model_profile.get('capabilities', {})
+        missing_caps = []
+        if requires_tools and not caps.get('tools', False):
+            missing_caps.append('tools')
+        if requires_vision and not caps.get('vision', False):
+            missing_caps.append('vision')
+
+        if missing_caps:
+            raise TurnValidationError(
+                code='CAPABILITY_MISMATCH',
+                message=(
+                    f"Model '{model_profile['name']}' lacks required capability "
+                    f"({', '.join(missing_caps)}) for the {agent_id} agent."
+                ),
+                status=400,
+                suggested_fallback_model_id=suggested_fallback,
+            )
+
+        return model_profile, suggested_fallback
