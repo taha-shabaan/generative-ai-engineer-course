@@ -10,22 +10,26 @@ import {
   PanelRightOpen,
   Plus,
   ShieldCheck,
-  Sparkles,
   Sun,
   Table2,
   X,
 } from 'lucide-react';
 import { fetchAuthMe } from '../../api/auth';
+import { fetchModels, refreshLocalModels } from '../../api/models';
 import { deleteThread, fetchThreads, updateThread } from '../../api/threads';
 import { getAgentMeta, SPECIALIZED_AGENTS } from '../../config/agents';
 import { getHubTheme } from '../../styles/themes';
+import type { ModelsCatalog } from '../../types/api';
 import type {
   AgentId,
+  LocalRuntimeStatus,
+  ModelProfile,
   RightPanelTab,
   ThemeMode,
   ThreadRecord,
   VisitorIdentity,
 } from '../../types/domain';
+import { ModelPickerDropdown } from '../models/ModelPickerDropdown';
 import { SidebarThreadList } from '../sidebar/SidebarThreadList';
 
 const THEME_STORAGE_KEY = 'hub_theme_mode';
@@ -42,6 +46,13 @@ export function HubShell() {
   const [themeMode, setThemeMode] = useState<ThemeMode>(readInitialTheme);
   const [identity, setIdentity] = useState<VisitorIdentity | null>(null);
   const [identityError, setIdentityError] = useState<string | null>(null);
+  const [modelsCatalog, setModelsCatalog] = useState<ModelsCatalog>({
+    cloud: [],
+    local: [],
+    localRuntime: { status: 'offline' },
+  });
+  const [selectedModelId, setSelectedModelId] = useState<string>('');
+  const [isProbingLocal, setIsProbingLocal] = useState(false);
   const [threads, setThreads] = useState<ThreadRecord[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [activeAgentId, setActiveAgentId] = useState<AgentId>('general');
@@ -79,6 +90,21 @@ export function HubShell() {
         }
       });
 
+    fetchModels()
+      .then((catalog) => {
+        if (!cancelled) {
+          setModelsCatalog(catalog);
+          setSelectedModelId((prev) => {
+            if (prev) return prev;
+            const firstAvailableCloud = catalog.cloud.find((m) => m.available);
+            return firstAvailableCloud?.id || catalog.cloud[0]?.id || catalog.local[0]?.id || '';
+          });
+        }
+      })
+      .catch(() => {
+        // Keep empty catalog if /api/models is temporarily unreachable
+      });
+
     fetchThreads()
       .then((items) => {
         if (!cancelled) {
@@ -93,6 +119,22 @@ export function HubShell() {
       cancelled = true;
     };
   }, []);
+
+  const handleProbeLocalRuntime = async () => {
+    setIsProbingLocal(true);
+    try {
+      const catalog = await refreshLocalModels();
+      setModelsCatalog(catalog);
+    } finally {
+      setIsProbingLocal(false);
+    }
+  };
+
+  const allModels: ModelProfile[] = [...modelsCatalog.cloud, ...modelsCatalog.local];
+  const activeModel = allModels.find((m) => m.id === selectedModelId) ?? null;
+  const localRuntimeStatus: LocalRuntimeStatus = isProbingLocal
+    ? 'probing'
+    : modelsCatalog.localRuntime.status;
 
   useEffect(() => {
     if (!searchMountedRef.current) {
@@ -327,12 +369,15 @@ export function HubShell() {
             >
               <Menu className="h-5 w-5" />
             </button>
-            <div
-              className={`flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-medium ${theme.pillIdle}`}
-            >
-              <Sparkles className={`h-3.5 w-3.5 ${theme.accentText}`} />
-              <span>Model Picker</span>
-            </div>
+            <ModelPickerDropdown
+              theme={theme}
+              cloudModels={modelsCatalog.cloud}
+              localModels={modelsCatalog.local}
+              activeModel={activeModel}
+              localRuntimeStatus={localRuntimeStatus}
+              onSelectModel={setSelectedModelId}
+              onProbeLocalRuntime={handleProbeLocalRuntime}
+            />
           </div>
 
           <div className="flex items-center gap-2">

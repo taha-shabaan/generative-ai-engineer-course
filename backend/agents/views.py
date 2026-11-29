@@ -11,6 +11,7 @@ from agents.identity import (
     build_auth_me_payload,
     resolve_or_create_visitor,
 )
+from agents.model_catalog import get_models_catalog
 from agents.models import HubUser, Thread, Turn
 
 VALID_AGENT_IDS = {choice[0] for choice in Thread.AGENT_CHOICES}
@@ -73,6 +74,36 @@ class AuthMeView(APIView):
         response = Response(payload, status=200)
         response['X-Correlation-ID'] = correlation_id
         attach_visitor_cookie(response, signed_cookie)
+        return response
+
+
+class ModelsCatalogView(APIView):
+    """Return Cloud and Local Model Profiles with 30s-cached local runtime probing."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def get(self, request):
+        correlation_id = _correlation_id_from(request)
+        refresh_param = str(request.query_params.get('refresh', '')).strip().lower()
+        force_refresh = refresh_param in {'1', 'true', 'yes'}
+        payload = get_models_catalog(force_refresh=force_refresh)
+        response = Response(payload, status=200)
+        response['X-Correlation-ID'] = correlation_id
+        return response
+
+
+class ModelsRefreshView(APIView):
+    """Force-refresh Local Model Profiles by bypassing the 30s cache."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        payload = get_models_catalog(force_refresh=True)
+        response = Response(payload, status=200)
+        response['X-Correlation-ID'] = correlation_id
         return response
 
 
