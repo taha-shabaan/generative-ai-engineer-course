@@ -5,12 +5,20 @@ import {
   type ThreadsListResponseDto,
   type ThreadUpdateRequestDto,
 } from '../types/api';
-import type { ThreadRecord } from '../types/domain';
+import type { AgentId, ThreadRecord } from '../types/domain';
 
 export async function fetchThreads(query?: string): Promise<ThreadRecord[]> {
   const params = query && query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
   const dto = await apiRequest<ThreadsListResponseDto>(`/api/threads${params}`, { method: 'GET' });
-  return dto.threads.map(mapThreadDto);
+  return (dto?.threads ?? []).map(mapThreadDto);
+}
+
+export async function createThread(agentId: AgentId, title?: string): Promise<ThreadRecord> {
+  const dto = await apiRequest<ThreadDto>('/api/threads', {
+    method: 'POST',
+    body: { agent_id: agentId, ...(title ? { title } : {}) },
+  });
+  return mapThreadDto(dto);
 }
 
 export async function fetchThreadById(threadId: string): Promise<ThreadRecord> {

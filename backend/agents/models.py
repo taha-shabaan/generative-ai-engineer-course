@@ -31,3 +31,79 @@ class HubUser(models.Model):
 
     def __str__(self) -> str:
         return f'{self.owner_type}:{self.visitor_id or self.oauth_sub or self.id}'
+
+
+class Thread(models.Model):
+    """Persistent conversation thread bound to one Specialized Agent and shared with LangGraph."""
+
+    AGENT_GENERAL = 'general'
+    AGENT_WEATHER = 'weather'
+    AGENT_EMAIL = 'email'
+    AGENT_SHEETS = 'sheets'
+    AGENT_FOOD = 'food'
+    AGENT_IMAGE = 'image'
+    AGENT_CODING = 'coding'
+    AGENT_CHOICES = [
+        (AGENT_GENERAL, 'General'),
+        (AGENT_WEATHER, 'Weather'),
+        (AGENT_EMAIL, 'Email'),
+        (AGENT_SHEETS, 'Sheets'),
+        (AGENT_FOOD, 'Food'),
+        (AGENT_IMAGE, 'Image'),
+        (AGENT_CODING, 'Coding'),
+    ]
+
+    thread_id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(HubUser, on_delete=models.CASCADE, related_name='threads')
+    agent_id = models.CharField(max_length=32, choices=AGENT_CHOICES, default=AGENT_GENERAL)
+    title = models.CharField(max_length=255, default='New chat')
+    is_title_custom = models.BooleanField(default=False)
+    is_pinned = models.BooleanField(default=False)
+    last_model_profile_id = models.CharField(max_length=128, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'threads'
+        ordering = ['-is_pinned', '-updated_at']
+        indexes = [
+            models.Index(fields=['owner', '-is_pinned', '-updated_at']),
+        ]
+
+    def __str__(self) -> str:
+        return f'{self.thread_id} ({self.agent_id})'
+
+
+class Turn(models.Model):
+    """Individual user or assistant turn within a Thread."""
+
+    ROLE_USER = 'user'
+    ROLE_ASSISTANT = 'assistant'
+    ROLE_CHOICES = [
+        (ROLE_USER, 'User'),
+        (ROLE_ASSISTANT, 'Assistant'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    thread = models.ForeignKey(
+        Thread,
+        on_delete=models.CASCADE,
+        related_name='turns',
+        db_column='thread_id',
+    )
+    role = models.CharField(max_length=16, choices=ROLE_CHOICES)
+    content = models.TextField()
+    model_profile_id = models.CharField(max_length=128, blank=True, null=True)
+    model_name = models.CharField(max_length=128, blank=True, null=True)
+    model_tier = models.CharField(max_length=16, blank=True, null=True)
+    latency_ms = models.PositiveIntegerField(blank=True, null=True)
+    toggles = models.JSONField(default=dict, blank=True)
+    artifacts = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'turns'
+        ordering = ['created_at']
+
+    def __str__(self) -> str:
+        return f'{self.thread_id}:{self.role}:{self.id}'
