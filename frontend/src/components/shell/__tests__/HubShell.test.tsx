@@ -844,6 +844,282 @@ describe('HubShell', () => {
     expect(screen.queryByTestId('live-voice-waveform')).not.toBeInTheDocument();
   });
 
+  it('loads editable 03 Sheets rows, edits cells, adds a row, and saves via PUT /api/sheets', async () => {
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url.includes('/api/models')) {
+        return Promise.resolve(jsonResponse(DEFAULT_MODELS_PAYLOAD));
+      }
+      if (url.includes('/api/auth/me')) {
+        return Promise.resolve(
+          jsonResponse({
+            owner_type: 'public',
+            owner_id: 'vis_sheets_test',
+            quota: null,
+          }),
+        );
+      }
+      if (url.includes('/api/threads')) {
+        return Promise.resolve(jsonResponse({ threads: [] }));
+      }
+      if (url.includes('/api/sheets') && method === 'GET') {
+        return Promise.resolve(
+          jsonResponse({
+            sheet_name: 'Q4_AI_Hub_Tracker',
+            mode: 'sandbox',
+            rows: [
+              {
+                id: 1,
+                service: 'Gemini 2.5 Flash',
+                category: 'Cloud LLM',
+                monthly: '$12',
+                status: 'Active',
+              },
+            ],
+          }),
+        );
+      }
+      if (url.includes('/api/sheets') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        return Promise.resolve(
+          jsonResponse({
+            sheet_name: body.sheet_name ?? 'Q4_AI_Hub_Tracker',
+            mode: 'sandbox',
+            rows: body.rows ?? [],
+          }),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<HubShell />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Open workspace panel/i }));
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Gemini 2.5 Flash')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Demo Sandbox Sheet/i)).toBeInTheDocument();
+
+    const costInput = screen.getByDisplayValue('$12');
+    fireEvent.change(costInput, { target: { value: '$18' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Add sheet row/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Save sheet/i }));
+
+    await waitFor(() => {
+      const putCall = fetchMock.mock.calls.find(
+        ([u, reqInit]) =>
+          String(u).includes('/api/sheets') && (reqInit?.method ?? 'GET').toUpperCase() === 'PUT',
+      );
+      expect(putCall).toBeDefined();
+      const sentBody = JSON.parse(String((putCall?.[1] as RequestInit).body));
+      expect(sentBody.rows).toHaveLength(2);
+      expect(sentBody.rows[0].monthly).toBe('$18');
+    });
+    expect(screen.getByText(/Saved/i)).toBeInTheDocument();
+  });
+
+  it('uploads a PDF in 07 RAG Docs, toggles active status, and passes active document IDs in attachment_ids', async () => {
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url.includes('/api/models')) {
+        return Promise.resolve(jsonResponse(DEFAULT_MODELS_PAYLOAD));
+      }
+      if (url.includes('/api/auth/me')) {
+        return Promise.resolve(
+          jsonResponse({
+            owner_type: 'public',
+            owner_id: 'vis_rag_test',
+            quota: null,
+          }),
+        );
+      }
+      if (url.includes('/api/threads')) {
+        return Promise.resolve(jsonResponse({ threads: [] }));
+      }
+      if (url.includes('/api/sheets')) {
+        return Promise.resolve(
+          jsonResponse({ sheet_name: 'Q4_AI_Hub_Tracker', mode: 'sandbox', rows: [] }),
+        );
+      }
+      if (url.includes('/api/rag/upload') && method === 'POST') {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              id: 'rag_doc_1',
+              name: 'architecture.pdf',
+              pages: 12,
+              chunks: 34,
+              size: '420 KB',
+              status: 'ready',
+            },
+            201,
+          ),
+        );
+      }
+      if (url.includes('/api/chat') && method === 'POST') {
+        const sse = [
+          'data: {"type":"turn.started","thread_id":"thr_rag_1","turn_id":"turn_1","id_correlation":"cor_1"}\n\n',
+          'data: {"type":"token.delta","delta":"Grounded reply"}\n\n',
+          'data: {"type":"turn.completed","thread_id":"thr_rag_1","turn":{"id":"turn_1","role":"assistant","content":"Grounded reply","created_at":"2026-11-29T15:00:00Z","model_id":"gemini-2.5-flash","model_name":"Gemini 2.5 Flash","model_tier":"cloud","latency_ms":120}}\n\n',
+          'data: [DONE]\n\n',
+        ].join('');
+        return Promise.resolve(
+          new Response(sse, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<HubShell />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Open workspace panel/i }));
+    fireEvent.click(screen.getByRole('button', { name: /07 RAG Docs/i }));
+
+    const fileInput = screen.getByLabelText(/Upload RAG PDF/i) as HTMLInputElement;
+    const pdfFile = new File(['%PDF-1.4'], 'architecture.pdf', { type: 'application/pdf' });
+    fireEvent.change(fileInput, { target: { files: [pdfFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText('architecture.pdf')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/12 pgs · 34 chunks · 420 KB/i)).toBeInTheDocument();
+
+    const input = screen.getByLabelText('Message input');
+    fireEvent.change(input, { target: { value: 'Summarize the PDF' } });
+    fireEvent.click(screen.getByRole('button', { name: /Send message/i }));
+
+    await waitFor(() => {
+      const chatCall = fetchMock.mock.calls.find(([u]) => String(u).includes('/api/chat'));
+      expect(chatCall).toBeDefined();
+      const body = JSON.parse(String((chatCall?.[1] as RequestInit).body));
+      expect(body.attachment_ids).toEqual(['rag_doc_1']);
+      expect(body.toggles.rag).toBe(true);
+    });
+
+    // Mute the document and verify attachment_ids is empty on next turn
+    fireEvent.click(screen.getByRole('button', { name: /Active/i }));
+    expect(screen.getByRole('button', { name: /Muted/i })).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: 'Follow-up without RAG' } });
+    fireEvent.click(screen.getByRole('button', { name: /Send message/i }));
+
+    await waitFor(() => {
+      const chatCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/chat'));
+      expect(chatCalls).toHaveLength(2);
+      const secondBody = JSON.parse(String((chatCalls[1]?.[1] as RequestInit).body));
+      expect(secondBody.attachment_ids).toEqual([]);
+    });
+  });
+
+  it('binds 09 Code tab dynamically to turn.artifacts with multi-file tabs and sandboxed iframe for preview:// artifacts', async () => {
+    const codeArtifact = {
+      id: 'art_code_1',
+      kind: 'code',
+      title: 'App.tsx',
+      path: 'src/App.tsx',
+      language: 'tsx',
+      content: 'export function App() { return <h1>Hello Hub</h1>; }',
+    };
+    const previewArtifact = {
+      id: 'art_prev_1',
+      kind: 'code',
+      title: 'Live Preview',
+      path: 'preview://app',
+      language: 'html',
+      content: '<h1>Hello Hub</h1>',
+    };
+
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url.includes('/api/models')) {
+        return Promise.resolve(jsonResponse(DEFAULT_MODELS_PAYLOAD));
+      }
+      if (url.includes('/api/auth/me')) {
+        return Promise.resolve(
+          jsonResponse({ owner_type: 'public', owner_id: 'vis_code_test', quota: null }),
+        );
+      }
+      if (url.includes('/api/threads')) {
+        return Promise.resolve(jsonResponse({ threads: [] }));
+      }
+      if (url.includes('/api/sheets')) {
+        return Promise.resolve(
+          jsonResponse({ sheet_name: 'Q4_AI_Hub_Tracker', mode: 'sandbox', rows: [] }),
+        );
+      }
+      if (url.includes('/api/chat') && method === 'POST') {
+        const sse = [
+          'data: {"type":"turn.started","thread_id":"thr_code_1","turn_id":"turn_code_1","id_correlation":"cor_c1"}\n\n',
+          'data: {"type":"token.delta","delta":"Generated component"}\n\n',
+          `data: ${JSON.stringify({ type: 'artifact.ready', artifact: codeArtifact })}\n\n`,
+          `data: ${JSON.stringify({ type: 'artifact.ready', artifact: previewArtifact })}\n\n`,
+          `data: ${JSON.stringify({
+            type: 'turn.completed',
+            thread_id: 'thr_code_1',
+            turn: {
+              id: 'turn_code_1',
+              role: 'assistant',
+              content: 'Generated component',
+              created_at: '2026-11-29T15:00:00Z',
+              model_id: 'gemini-2.5-flash',
+              model_name: 'Gemini 2.5 Flash',
+              model_tier: 'cloud',
+              latency_ms: 150,
+              artifacts: [codeArtifact, previewArtifact],
+            },
+          })}\n\n`,
+          'data: [DONE]\n\n',
+        ].join('');
+        return Promise.resolve(
+          new Response(sse, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<HubShell />);
+
+    await screen.findByText('Gemini 2.5 Flash');
+
+    const input = screen.getByLabelText('Message input');
+    fireEvent.change(input, { target: { value: 'Build a hello component' } });
+    fireEvent.click(screen.getByRole('button', { name: /Send message/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Generated component')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Open workspace panel/i }));
+    fireEvent.click(screen.getByRole('button', { name: /09 Code/i }));
+
+    expect(screen.getByRole('button', { name: /App\.tsx/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Live Preview/i })).toBeInTheDocument();
+    expect(screen.getByText(/export function App\(\)/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Live Preview/i }));
+    const iframe = screen.getByTitle('Live Preview') as HTMLIFrameElement;
+    expect(iframe).toBeInTheDocument();
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(iframe.getAttribute('srcdoc')).toBe('<h1>Hello Hub</h1>');
+  });
+
   it('captures browser geolocation for Weather (01) and sends location in POST /api/chat', async () => {
     const getCurrentPositionMock = vi.fn((success: PositionCallback) => {
       success({

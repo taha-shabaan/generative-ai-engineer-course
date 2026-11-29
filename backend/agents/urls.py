@@ -7,6 +7,8 @@ from agents.views import (
     ChatView,
     ModelsCatalogView,
     ModelsRefreshView,
+    RagUploadView,
+    SheetsWorkspaceView,
     ThreadDetailView,
     ThreadListCreateView,
     UploadView,
@@ -22,6 +24,8 @@ urlpatterns = [
     path('voice/transcribe', VoiceTranscribeView.as_view(), name='voice-transcribe'),
     path('models', ModelsCatalogView.as_view(), name='models-catalog'),
     path('models/refresh', ModelsRefreshView.as_view(), name='models-refresh'),
+    path('rag/upload', RagUploadView.as_view(), name='rag-upload'),
+    path('sheets', SheetsWorkspaceView.as_view(), name='sheets-workspace'),
     path('threads', ThreadListCreateView.as_view(), name='threads-list-create'),
     path('threads/<uuid:thread_id>', ThreadDetailView.as_view(), name='threads-detail'),
 ]
