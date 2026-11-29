@@ -1,5 +1,7 @@
+from django.test import SimpleTestCase, override_settings
 from rest_framework.test import APITestCase
 
+from agents.checks import check_no_sqlite_database
 from agents.identity import VISITOR_COOKIE_NAME
 from agents.models import HubUser
 
@@ -47,3 +49,13 @@ class AuthMeEndpointTests(APITestCase):
         self.assertTrue(response.json()['owner_id'].startswith('vis_'))
         self.assertIsNotNone(response.cookies.get(VISITOR_COOKIE_NAME))
         self.assertEqual(HubUser.objects.count(), 1)
+
+
+class NoSqliteSystemCheckTests(SimpleTestCase):
+    @override_settings(
+        DATABASES={'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': 'db.sqlite3'}}
+    )
+    def test_rejects_sqlite_engine(self):
+        errors = check_no_sqlite_database(None)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0].id, 'agents.E001')

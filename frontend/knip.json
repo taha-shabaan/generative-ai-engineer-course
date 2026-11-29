@@ -1,0 +1,11 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "ignore": ["src/prototype/**"],
+  "ignoreDependencies": ["tailwindcss"],
+  "rules": {
+    "exports": "warn",
+    "types": "warn",
+    "files": "warn",
+    "duplicates": "warn"
+  }
+}
