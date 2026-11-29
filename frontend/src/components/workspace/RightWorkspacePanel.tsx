@@ -1,11 +1,33 @@
 import { Code2, FileText, Table2, X } from 'lucide-react';
 import type { HubThemeTokens } from '../../styles/themes';
-import type { Artifact, RightPanelTab } from '../../types/domain';
+import type { Artifact, AuthMode, RagDoc, RightPanelTab, SheetRow } from '../../types/domain';
+import { CodeArtifactsTab } from './CodeArtifactsTab';
+import { RagDocsTab } from './RagDocsTab';
+import { SheetsTab } from './SheetsTab';
 
 interface RightWorkspacePanelProps {
   theme: HubThemeTokens;
   activeTab: RightPanelTab;
   artifacts: Artifact[];
+  authMode: AuthMode;
+  sheetName: string;
+  sheetMode: 'oauth' | 'sandbox';
+  sheetRows: SheetRow[];
+  isSavingSheet: boolean;
+  sheetSaveStatus: 'idle' | 'saved' | 'error';
+  ragDocs: RagDoc[];
+  isUploadingRag: boolean;
+  ragUploadError: string | null;
+  onUploadRagPdf: (file: File) => void;
+  onToggleRagDoc: (docId: string) => void;
+  onSheetCellChange: (
+    rowId: number,
+    field: 'service' | 'category' | 'monthly',
+    value: string,
+  ) => void;
+  onToggleSheetRowStatus: (rowId: number) => void;
+  onAddSheetRow: () => void;
+  onSaveSheet: () => void;
   onSelectTab: (tab: RightPanelTab) => void;
   onClose: () => void;
 }
@@ -20,22 +42,6 @@ const WORKSPACE_TABS: ReadonlyArray<{
   { id: 'code', label: '09 Code', icon: Code2 },
 ];
 
-const EMPTY_TAB_COPY: Record<RightPanelTab, { title: string; description: string }> = {
-  sheets: {
-    title: '03 · Google Sheets Workspace',
-    description:
-      'Active Google Sheet rows and Guest Sandbox demo sheets appear here when generated.',
-  },
-  rag: {
-    title: '07 · RAG Document Index',
-    description: 'Indexed PDF chunks and document citations appear here for the active thread.',
-  },
-  code: {
-    title: '09 · Code & Live Preview',
-    description: 'Multi-file code outputs and live previews appear here when generated.',
-  },
-};
-
 function matchesTab(artifact: Artifact, tab: RightPanelTab): boolean {
   if (tab === 'sheets') return artifact.kind === 'sheet';
   if (tab === 'rag') return artifact.kind === 'rag_doc';
@@ -46,11 +52,25 @@ export function RightWorkspacePanel({
   theme,
   activeTab,
   artifacts,
+  authMode,
+  sheetName,
+  sheetMode,
+  sheetRows,
+  isSavingSheet,
+  sheetSaveStatus,
+  ragDocs,
+  isUploadingRag,
+  ragUploadError,
+  onUploadRagPdf,
+  onToggleRagDoc,
+  onSheetCellChange,
+  onToggleSheetRowStatus,
+  onAddSheetRow,
+  onSaveSheet,
   onSelectTab,
   onClose,
 }: RightWorkspacePanelProps) {
   const tabArtifacts = artifacts.filter((artifact) => matchesTab(artifact, activeTab));
-  const emptyCopy = EMPTY_TAB_COPY[activeTab];
 
   return (
     <aside
@@ -88,38 +108,33 @@ export function RightWorkspacePanel({
       </div>
 
       <div className="flex-1 space-y-3 overflow-y-auto p-4">
-        {tabArtifacts.length === 0 ? (
-          <div className={`rounded-xl p-4 text-xs ${theme.cardSurface}`}>
-            <p className="font-medium">{emptyCopy.title}</p>
-            <p className={`mt-1.5 ${theme.mutedText}`}>{emptyCopy.description}</p>
-          </div>
+        {activeTab === 'sheets' ? (
+          <SheetsTab
+            theme={theme}
+            sheetName={sheetName}
+            sheetMode={sheetMode}
+            authMode={authMode}
+            rows={sheetRows}
+            isSaving={isSavingSheet}
+            saveStatus={sheetSaveStatus}
+            artifacts={tabArtifacts}
+            onCellChange={onSheetCellChange}
+            onToggleRowStatus={onToggleSheetRowStatus}
+            onAddRow={onAddSheetRow}
+            onSave={onSaveSheet}
+          />
+        ) : activeTab === 'rag' ? (
+          <RagDocsTab
+            theme={theme}
+            docs={ragDocs}
+            isUploading={isUploadingRag}
+            uploadError={ragUploadError}
+            artifacts={tabArtifacts}
+            onUploadPdf={onUploadRagPdf}
+            onToggleDoc={onToggleRagDoc}
+          />
         ) : (
-          tabArtifacts.map((artifact) => (
-            <div key={artifact.id} className={`rounded-xl p-3 text-xs ${theme.cardSurface}`}>
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono font-semibold">
-                  {artifact.path || artifact.title}
-                </span>
-                {artifact.language && (
-                  <span className={`rounded px-1.5 py-0.5 text-[10px] ${theme.pillIdle}`}>
-                    {artifact.language}
-                  </span>
-                )}
-              </div>
-              {artifact.kind === 'preview' ? (
-                <iframe
-                  title={artifact.title}
-                  sandbox="allow-scripts"
-                  srcDoc={artifact.content}
-                  className="mt-2 h-48 w-full rounded-lg border border-white/10 bg-white"
-                />
-              ) : (
-                <pre className="mt-2 overflow-x-auto rounded-lg bg-black/30 p-2.5 font-mono text-[11px] leading-relaxed">
-                  <code>{artifact.content}</code>
-                </pre>
-              )}
-            </div>
-          ))
+          <CodeArtifactsTab theme={theme} artifacts={tabArtifacts} />
         )}
       </div>
     </aside>

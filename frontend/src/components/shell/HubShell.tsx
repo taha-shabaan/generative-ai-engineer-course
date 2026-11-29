@@ -23,7 +23,9 @@ import {
 import { streamChatTurn } from '../../api/chat';
 import { ApiError } from '../../api/client';
 import { fetchModels, refreshLocalModels } from '../../api/models';
+import { fetchSheetsWorkspace, saveSheetsWorkspace } from '../../api/sheets';
 import { deleteThread, fetchThreads, updateThread } from '../../api/threads';
+import { uploadRagDocument } from '../../api/uploads';
 import { getAgentMeta, SPECIALIZED_AGENTS } from '../../config/agents';
 import { envConfig } from '../../config/env';
 import { getHubTheme } from '../../styles/themes';
@@ -34,7 +36,9 @@ import type {
   ChatMessage,
   LocalRuntimeStatus,
   ModelProfile,
+  RagDoc,
   RightPanelTab,
+  SheetRow,
   ThemeMode,
   ThreadRecord,
   VisitorIdentity,
@@ -78,6 +82,15 @@ export function HubShell() {
   const [draftPrompt, setDraftPrompt] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
   const [isAuthBusy, setIsAuthBusy] = useState(false);
+  const [sheetName, setSheetName] = useState('Q4_AI_Hub_Tracker');
+  const [sheetMode, setSheetMode] = useState<'oauth' | 'sandbox'>('sandbox');
+  const [sheetRows, setSheetRows] = useState<SheetRow[]>([]);
+  const [isSavingSheet, setIsSavingSheet] = useState(false);
+  const [sheetSaveStatus, setSheetSaveStatus] = useState<'idle' | 'saved' | 'error'>('idle');
+  const sheetRowsRef = useRef<SheetRow[]>([]);
+  const [ragDocs, setRagDocs] = useState<RagDoc[]>([]);
+  const [isUploadingRag, setIsUploadingRag] = useState(false);
+  const [ragUploadError, setRagUploadError] = useState<string | null>(null);
   const searchMountedRef = useRef(false);
 
   const theme = getHubTheme(themeMode);
@@ -142,6 +155,19 @@ export function HubShell() {
         })
         .catch(() => {
           // Non-blocking on initial shell mount if thread endpoint is unavailable
+        });
+
+      fetchSheetsWorkspace()
+        .then((sheet) => {
+          if (!cancelled) {
+            setSheetName(sheet.sheet_name);
+            setSheetMode(sheet.mode);
+            sheetRowsRef.current = sheet.rows;
+            setSheetRows(sheet.rows);
+          }
+        })
+        .catch(() => {
+          // Non-blocking on initial shell mount if sheets endpoint is unavailable
         });
     };
 
@@ -390,6 +416,7 @@ export function HubShell() {
     }
 
     try {
+      const activeRagDocIds = ragDocs.filter((doc) => doc.active).map((doc) => doc.id);
       const stream = streamChatTurn({
         thread_id: isNewThread ? undefined : currentThreadId,
         agent_id: currentAgent.id,
@@ -397,9 +424,10 @@ export function HubShell() {
         message: trimmed,
         toggles: {
           web_search: false,
-          rag: false,
+          rag: activeRagDocIds.length > 0,
           voice_auto_speak: false,
         },
+        attachment_ids: activeRagDocIds,
       });
 
       for await (const event of stream) {
@@ -874,6 +902,96 @@ export function HubShell() {
           theme={theme}
           activeTab={activePanelTab}
           artifacts={activeThreadArtifacts}
+          authMode={identity?.ownerType ?? 'public'}
+          sheetName={sheetName}
+          sheetMode={sheetMode}
+          sheetRows={sheetRows}
+          isSavingSheet={isSavingSheet}
+          sheetSaveStatus={sheetSaveStatus}
+          ragDocs={ragDocs}
+          isUploadingRag={isUploadingRag}
+          ragUploadError={ragUploadError}
+          onUploadRagPdf={(file) => {
+            setIsUploadingRag(true);
+            setRagUploadError(null);
+            void uploadRagDocument(file)
+              .then((dto) => {
+                setRagDocs((prev) => [
+                  {
+                    id: dto.id,
+                    name: dto.name,
+                    pages: dto.pages,
+                    chunks: dto.chunks,
+                    size: dto.size,
+                    status: dto.status,
+                    active: true,
+                  },
+                  ...prev,
+                ]);
+              })
+              .catch((err) => {
+                setRagUploadError(err instanceof Error ? err.message : 'PDF upload failed');
+              })
+              .finally(() => {
+                setIsUploadingRag(false);
+              });
+          }}
+          onToggleRagDoc={(docId) => {
+            setRagDocs((prev) =>
+              prev.map((doc) => (doc.id === docId ? { ...doc, active: !doc.active } : doc)),
+            );
+          }}
+          onSheetCellChange={(rowId, field, value) => {
+            setSheetSaveStatus('idle');
+            const next = sheetRowsRef.current.map((row) =>
+              row.id === rowId ? { ...row, [field]: value } : row,
+            );
+            sheetRowsRef.current = next;
+            setSheetRows(next);
+          }}
+          onToggleSheetRowStatus={(rowId) => {
+            setSheetSaveStatus('idle');
+            const next: SheetRow[] = sheetRowsRef.current.map((row) =>
+              row.id === rowId
+                ? { ...row, status: row.status === 'Active' ? 'Review' : 'Active' }
+                : row,
+            );
+            sheetRowsRef.current = next;
+            setSheetRows(next);
+          }}
+          onAddSheetRow={() => {
+            setSheetSaveStatus('idle');
+            const next: SheetRow[] = [
+              ...sheetRowsRef.current,
+              {
+                id: sheetRowsRef.current.reduce((max, row) => Math.max(max, row.id), 0) + 1,
+                service: 'New Service',
+                category: 'General',
+                monthly: '$0',
+                status: 'Review',
+              },
+            ];
+            sheetRowsRef.current = next;
+            setSheetRows(next);
+          }}
+          onSaveSheet={() => {
+            setIsSavingSheet(true);
+            setSheetSaveStatus('idle');
+            void saveSheetsWorkspace(sheetName, sheetRowsRef.current)
+              .then((updated) => {
+                setSheetName(updated.sheet_name);
+                setSheetMode(updated.mode);
+                sheetRowsRef.current = updated.rows;
+                setSheetRows(updated.rows);
+                setSheetSaveStatus('saved');
+              })
+              .catch(() => {
+                setSheetSaveStatus('error');
+              })
+              .finally(() => {
+                setIsSavingSheet(false);
+              });
+          }}
           onSelectTab={setActivePanelTab}
           onClose={() => setIsRightPanelOpen(false)}
         />

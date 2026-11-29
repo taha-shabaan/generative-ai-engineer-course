@@ -130,6 +130,7 @@ def stream_chat_completion(
     history: list[dict[str, str]],
     toggles: dict[str, Any],
     location: dict[str, Any] | None = None,
+    attachment_ids: list[str] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """
     Stream token deltas and optional artifacts for a turn using the Pluggable LLM Factory.
@@ -139,8 +140,13 @@ def stream_chat_completion(
     system_prompt = _AGENT_SYSTEM_PROMPTS.get(agent_id, _AGENT_SYSTEM_PROMPTS['general'])
     if toggles.get('web_search'):
         system_prompt += ' Web Search context is enabled.'
-    if toggles.get('rag'):
-        system_prompt += ' RAG document context is enabled.'
+    if toggles.get('rag') or attachment_ids:
+        doc_count = len(attachment_ids or [])
+        system_prompt += (
+            f' RAG document context is enabled ({doc_count} active document(s)).'
+            if doc_count
+            else ' RAG document context is enabled.'
+        )
     if location and 'latitude' in location and 'longitude' in location:
         system_prompt += f" User coordinates: ({location['latitude']}, {location['longitude']})."
 

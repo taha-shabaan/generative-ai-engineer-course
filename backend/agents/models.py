@@ -107,3 +107,57 @@ class Turn(models.Model):
 
     def __str__(self) -> str:
         return f'{self.thread_id}:{self.role}:{self.id}'
+
+
+class WorkspaceSheet(models.Model):
+    """Per-user editable sheet workspace (Private Drive in OAuth mode, Demo Sandbox for guests)."""
+
+    owner = models.OneToOneField(
+        HubUser,
+        on_delete=models.CASCADE,
+        related_name='workspace_sheet',
+    )
+    sheet_name = models.CharField(max_length=150, default='Q4_AI_Hub_Tracker')
+    rows = models.JSONField(default=list, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'workspace_sheets'
+
+    def __str__(self) -> str:
+        return f'{self.owner_id}:{self.sheet_name}'
+
+
+class RagDocument(models.Model):
+    """Uploaded PDF document indexed for Agent 07 RAG grounding."""
+
+    STATUS_INDEXING = 'indexing'
+    STATUS_READY = 'ready'
+    STATUS_FAILED = 'failed'
+    STATUS_CHOICES = [
+        (STATUS_INDEXING, 'Indexing'),
+        (STATUS_READY, 'Ready'),
+        (STATUS_FAILED, 'Failed'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(
+        HubUser,
+        on_delete=models.CASCADE,
+        related_name='rag_documents',
+    )
+    name = models.CharField(max_length=255)
+    pages = models.PositiveIntegerField(default=1)
+    chunks = models.PositiveIntegerField(default=1)
+    size = models.CharField(max_length=32, default='1 KB')
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES, default=STATUS_READY)
+    vector_store = models.CharField(max_length=32, default='pinecone')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'rag_documents'
+        ordering = ['-created_at']
+
+    def __str__(self) -> str:
+        return f'{self.name} ({self.status})'
+

@@ -7,6 +7,7 @@ import type {
   ModelProfile,
   ModelRuntime,
   ModelTier,
+  SheetRow,
   ThreadRecord,
   VisitorIdentity,
 } from './domain';
@@ -172,6 +173,13 @@ export interface VoiceTranscribeResponseDto {
   transcript: string;
   language?: string;
   duration_ms?: number;
+}
+
+export interface SheetsWorkspaceDto {
+  sheet_name: string;
+  mode: 'oauth' | 'sandbox';
+  rows: SheetRow[];
+  updated_at?: string;
 }
 
 export function mapAuthMeDto(dto: AuthMeDto): VisitorIdentity {
