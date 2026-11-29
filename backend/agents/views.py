@@ -5,6 +5,7 @@ import uuid
 from django.db import connection, transaction
 from django.db.models import F, Q
 from django.http import StreamingHttpResponse
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -28,7 +29,31 @@ from agents.llm_factory import (
     stream_chat_completion,
 )
 from agents.model_catalog import get_models_catalog
-from agents.models import HubUser, Thread, Turn
+from agents.models import HubUser, RagDocument, Thread, Turn, WorkspaceSheet
+
+_DEFAULT_SANDBOX_SHEET_ROWS = [
+    {
+        'id': 1,
+        'service': 'Gemini 2.5 Flash',
+        'category': 'Cloud LLM',
+        'monthly': '$12',
+        'status': 'Active',
+    },
+    {
+        'id': 2,
+        'service': 'Ollama Local (qwen2.5)',
+        'category': 'Local LLM',
+        'monthly': '$0',
+        'status': 'Active',
+    },
+    {
+        'id': 3,
+        'service': 'Pinecone Vector Index',
+        'category': 'RAG Store',
+        'monthly': '$19',
+        'status': 'Review',
+    },
+]
 
 VALID_AGENT_IDS = {choice[0] for choice in Thread.AGENT_CHOICES}
 
@@ -494,6 +519,13 @@ class ChatView(APIView):
                     error_class='transient',
                 )
 
+        raw_attachment_ids = data.get('attachment_ids')
+        attachment_ids = (
+            [str(item).strip() for item in raw_attachment_ids if str(item).strip()]
+            if isinstance(raw_attachment_ids, list)
+            else []
+        )
+
         # Model & capability pre-flight
         model_id = str(data.get('model_id') or data.get('model_profile_id') or '').strip()
         catalog = get_models_catalog()
@@ -704,6 +736,188 @@ class ChatView(APIView):
         response = StreamingHttpResponse(event_stream(), content_type='text/event-stream')
         response['Cache-Control'] = 'no-cache'
         response['X-Accel-Buffering'] = 'no'
+        response['X-Correlation-ID'] = correlation_id
+        attach_visitor_cookie(response, signed_cookie)
+        return response
+
+
+def _sanitize_sheet_rows(raw_rows: object) -> list[dict] | None:
+    if not isinstance(raw_rows, list):
+        return None
+    cleaned: list[dict] = []
+    for idx, item in enumerate(raw_rows, start=1):
+        if not isinstance(item, dict):
+            return None
+        row_id = item.get('id', idx)
+        if not isinstance(row_id, int):
+            row_id = idx
+        status = item.get('status', 'Active')
+        if status not in ('Active', 'Review'):
+            status = 'Active'
+        cleaned.append(
+            {
+                'id': row_id,
+                'service': str(item.get('service', '')).strip(),
+                'category': str(item.get('category', 'General')).strip() or 'General',
+                'monthly': str(item.get('monthly', '$0')).strip() or '$0',
+                'status': status,
+            }
+        )
+    return cleaned
+
+
+class SheetsWorkspaceView(APIView):
+    """Read or update per-user editable Sheet rows (OAuth Drive or Demo Sandbox)."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def _serialize(self, sheet: WorkspaceSheet, hub_user: HubUser) -> dict:
+        mode = 'oauth' if hub_user.owner_type == HubUser.OWNER_OAUTH else 'sandbox'
+        return {
+            'sheet_name': sheet.sheet_name,
+            'mode': mode,
+            'rows': sheet.rows,
+            'updated_at': sheet.updated_at.isoformat(),
+        }
+
+    def get(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        sheet, created = WorkspaceSheet.objects.get_or_create(
+            owner=hub_user,
+            defaults={
+                'sheet_name': 'Q4_AI_Hub_Tracker',
+                'rows': list(_DEFAULT_SANDBOX_SHEET_ROWS),
+            },
+        )
+        if not created and not sheet.rows:
+            sheet.rows = list(_DEFAULT_SANDBOX_SHEET_ROWS)
+            sheet.save(update_fields=['rows', 'updated_at'])
+
+        response = Response(self._serialize(sheet, hub_user), status=200)
+        response['X-Correlation-ID'] = correlation_id
+        attach_visitor_cookie(response, signed_cookie)
+        return response
+
+    def put(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        cleaned_rows = _sanitize_sheet_rows(data.get('rows'))
+        if cleaned_rows is None:
+            return Response(
+                {
+                    'code': 'INVALID_SHEET_ROWS',
+                    'message': 'rows must be a list of sheet row objects.',
+                    'id_correlation': correlation_id,
+                    'error_class': 'permanent',
+                },
+                status=400,
+                headers={'X-Correlation-ID': correlation_id},
+            )
+
+        sheet_name = str(data.get('sheet_name') or 'Q4_AI_Hub_Tracker').strip()[:150] or 'Q4_AI_Hub_Tracker'
+        sheet, _ = WorkspaceSheet.objects.update_or_create(
+            owner=hub_user,
+            defaults={
+                'sheet_name': sheet_name,
+                'rows': cleaned_rows,
+            },
+        )
+        response = Response(self._serialize(sheet, hub_user), status=200)
+        response['X-Correlation-ID'] = correlation_id
+        attach_visitor_cookie(response, signed_cookie)
+        return response
+
+
+def _format_file_size(num_bytes: int) -> str:
+    if num_bytes >= 1024 * 1024:
+        return f'{num_bytes / (1024 * 1024):.1f} MB'
+    return f'{max(1, round(num_bytes / 1024))} KB'
+
+
+def _extract_pdf_stats(uploaded_file) -> tuple[int, int]:
+    """Return (pages, chunks) for an uploaded PDF using pypdf if available, else byte-size estimate."""
+    raw_bytes = uploaded_file.read()
+    uploaded_file.seek(0)
+    try:
+        import io
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(raw_bytes))
+        pages = max(1, len(reader.pages))
+        text_len = sum(len(page.extract_text() or '') for page in reader.pages)
+        chunks = max(1, (text_len + 799) // 800) if text_len > 0 else pages
+        return pages, chunks
+    except Exception:
+        estimated_pages = max(1, raw_bytes.count(b'/Type /Page'))
+        estimated_chunks = max(estimated_pages, (len(raw_bytes) + 1999) // 2000)
+        return estimated_pages, estimated_chunks
+
+
+class RagUploadView(APIView):
+    """Upload and index a PDF document for Agent 07 RAG grounding."""
+
+    authentication_classes = []
+    permission_classes = []
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        uploaded_file = request.FILES.get('file')
+        if uploaded_file is None:
+            return Response(
+                {
+                    'code': 'MISSING_FILE',
+                    'message': 'A PDF file is required in form field "file".',
+                    'id_correlation': correlation_id,
+                    'error_class': 'permanent',
+                },
+                status=400,
+                headers={'X-Correlation-ID': correlation_id},
+            )
+
+        filename = str(getattr(uploaded_file, 'name', '') or 'document.pdf')
+        content_type = str(getattr(uploaded_file, 'content_type', '') or '')
+        if not (filename.lower().endswith('.pdf') or content_type == 'application/pdf'):
+            return Response(
+                {
+                    'code': 'UNSUPPORTED_FILE_TYPE',
+                    'message': 'Only PDF files are supported for RAG indexing.',
+                    'id_correlation': correlation_id,
+                    'error_class': 'permanent',
+                },
+                status=400,
+                headers={'X-Correlation-ID': correlation_id},
+            )
+
+        pages, chunks = _extract_pdf_stats(uploaded_file)
+        size_label = _format_file_size(int(getattr(uploaded_file, 'size', 0) or 0))
+        vector_store = str(request.data.get('vector_store') or 'pinecone').strip() or 'pinecone'
+
+        doc = RagDocument.objects.create(
+            owner=hub_user,
+            name=filename[:255],
+            pages=pages,
+            chunks=chunks,
+            size=size_label,
+            status=RagDocument.STATUS_READY,
+            vector_store=vector_store[:32],
+        )
+
+        response = Response(
+            {
+                'id': str(doc.id),
+                'name': doc.name,
+                'pages': doc.pages,
+                'chunks': doc.chunks,
+                'size': doc.size,
+                'status': doc.status,
+            },
+            status=201,
+        )
         response['X-Correlation-ID'] = correlation_id
         attach_visitor_cookie(response, signed_cookie)
         return response
