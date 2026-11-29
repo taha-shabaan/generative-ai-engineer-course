@@ -118,6 +118,12 @@ export function HubShell() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const openSidebarBtnRef = useRef<HTMLButtonElement | null>(null);
+  const closeSidebarBtnRef = useRef<HTMLButtonElement | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const openWorkspaceBtnRef = useRef<HTMLButtonElement | null>(null);
+  const agentTriggerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const liveVoiceTriggerBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const theme = getHubTheme(themeMode);
   const activeThread = threads.find((thread) => thread.id === activeThreadId) ?? null;
@@ -128,6 +134,93 @@ export function HubShell() {
     window.localStorage.setItem(THEME_STORAGE_KEY, themeMode);
     document.documentElement.dataset.theme = themeMode;
   }, [themeMode]);
+
+  useEffect(() => {
+    if (!isAgentMenuOpen && !isVoiceSheetOpen && !isSidebarOpen && !isRightPanelOpen) {
+      return;
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') {
+        return;
+      }
+
+      if (isAgentMenuOpen) {
+        setIsAgentMenuOpen(false);
+        agentTriggerBtnRef.current?.focus();
+        return;
+      }
+
+      if (isVoiceSheetOpen) {
+        setIsListening(false);
+        setIsVoiceSheetOpen(false);
+        liveVoiceTriggerBtnRef.current?.focus();
+        return;
+      }
+
+      if (isSidebarOpen) {
+        setIsSidebarOpen(false);
+        openSidebarBtnRef.current?.focus();
+        return;
+      }
+
+      if (isRightPanelOpen) {
+        setIsRightPanelOpen(false);
+        openWorkspaceBtnRef.current?.focus();
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isAgentMenuOpen, isVoiceSheetOpen, isSidebarOpen, isRightPanelOpen]);
+
+  useEffect(() => {
+    if (!isSidebarOpen) {
+      return;
+    }
+
+    const sidebar = sidebarRef.current;
+    if (!sidebar) {
+      return;
+    }
+
+    const getFocusables = () =>
+      Array.from(
+        sidebar.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+
+    if (closeSidebarBtnRef.current) {
+      closeSidebarBtnRef.current.focus();
+    } else {
+      getFocusables()[0]?.focus();
+    }
+
+    const handleTabTrap = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') {
+        return;
+      }
+      const focusables = getFocusables();
+      if (focusables.length === 0) {
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+
+      if (!event.shiftKey && (active === last || !sidebar.contains(active))) {
+        event.preventDefault();
+        first.focus();
+      } else if (event.shiftKey && (active === first || !sidebar.contains(active))) {
+        event.preventDefault();
+        last.focus();
+      }
+    };
+
+    document.addEventListener('keydown', handleTabTrap);
+    return () => document.removeEventListener('keydown', handleTabTrap);
+  }, [isSidebarOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -721,6 +814,7 @@ export function HubShell() {
 
       {/* Left Column: 288px Sidebar */}
       <aside
+        ref={sidebarRef}
         aria-label="Thread history sidebar"
         className={`fixed inset-y-0 left-0 z-40 flex w-[288px] shrink-0 flex-col transition-transform duration-200 lg:static lg:translate-x-0 ${
           isSidebarOpen ? 'translate-x-0' : '-translate-x-full'
@@ -736,6 +830,7 @@ export function HubShell() {
             <span className={`text-sm ${theme.headingFont}`}>9-Agent AI Hub</span>
           </div>
           <button
+            ref={closeSidebarBtnRef}
             type="button"
             aria-label="Close sidebar"
             onClick={() => setIsSidebarOpen(false)}
@@ -840,6 +935,7 @@ export function HubShell() {
         >
           <div className="flex items-center gap-2.5">
             <button
+              ref={openSidebarBtnRef}
               type="button"
               aria-label="Open sidebar"
               onClick={() => setIsSidebarOpen(true)}
@@ -888,6 +984,7 @@ export function HubShell() {
             </button>
 
             <button
+              ref={openWorkspaceBtnRef}
               type="button"
               aria-label={isRightPanelOpen ? 'Close workspace panel' : 'Open workspace panel'}
               onClick={() => setIsRightPanelOpen((prev) => !prev)}
@@ -1073,6 +1170,7 @@ export function HubShell() {
             <div className="mt-2 flex items-center justify-between px-1">
               <div className="flex items-center gap-2">
                 <button
+                  ref={agentTriggerBtnRef}
                   type="button"
                   aria-label="Choose Specialized Agent"
                   onClick={() => setIsAgentMenuOpen((prev) => !prev)}
@@ -1205,7 +1303,9 @@ export function HubShell() {
                 )}
 
                 <button
+                  ref={liveVoiceTriggerBtnRef}
                   type="button"
+                  aria-label="Toggle Live Voice panel"
                   aria-expanded={isVoiceSheetOpen}
                   onClick={() => setIsVoiceSheetOpen((prev) => !prev)}
                   title="Open Gemini-style Live Voice & Sample view"
@@ -1239,6 +1339,14 @@ export function HubShell() {
       </main>
 
       {/* Right Column: 390px Collapsible Workspace Panel */}
+      {isRightPanelOpen && (
+        <button
+          type="button"
+          aria-label="Close workspace overlay"
+          onClick={() => setIsRightPanelOpen(false)}
+          className="fixed inset-0 z-30 bg-black/50 lg:hidden"
+        />
+      )}
       {isRightPanelOpen && (
         <RightWorkspacePanel
           theme={theme}

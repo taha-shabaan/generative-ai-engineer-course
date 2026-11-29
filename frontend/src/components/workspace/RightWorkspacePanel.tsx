@@ -75,7 +75,7 @@ export function RightWorkspacePanel({
   return (
     <aside
       aria-label="Workspace panel"
-      className={`flex w-[390px] shrink-0 flex-col ${theme.panelBg}`}
+      className={`fixed inset-y-0 right-0 z-40 flex w-full max-w-[390px] shrink-0 flex-col lg:static lg:w-[390px] ${theme.panelBg}`}
     >
       <div className={`flex h-14 items-center justify-between border-b px-4 ${theme.divider}`}>
         <div className="flex items-center gap-1">
