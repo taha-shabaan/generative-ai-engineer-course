@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
-  Code2,
-  FileText,
   Lock,
   Menu,
   Moon,
@@ -11,17 +9,20 @@ import {
   Plus,
   ShieldCheck,
   Sun,
-  Table2,
   X,
 } from 'lucide-react';
 import { fetchAuthMe } from '../../api/auth';
+import { streamChatTurn } from '../../api/chat';
+import { ApiError } from '../../api/client';
 import { fetchModels, refreshLocalModels } from '../../api/models';
 import { deleteThread, fetchThreads, updateThread } from '../../api/threads';
 import { getAgentMeta, SPECIALIZED_AGENTS } from '../../config/agents';
 import { getHubTheme } from '../../styles/themes';
-import type { ModelsCatalog } from '../../types/api';
+import type { ModelsCatalog, TurnDto } from '../../types/api';
 import type {
   AgentId,
+  Artifact,
+  ChatMessage,
   LocalRuntimeStatus,
   ModelProfile,
   RightPanelTab,
@@ -29,8 +30,11 @@ import type {
   ThreadRecord,
   VisitorIdentity,
 } from '../../types/domain';
+import { ChatMessageList } from '../chat/ChatMessageList';
+import { GuardrailBanner, getCompatibilityIssue } from '../models/GuardrailBanner';
 import { ModelPickerDropdown } from '../models/ModelPickerDropdown';
 import { SidebarThreadList } from '../sidebar/SidebarThreadList';
+import { RightWorkspacePanel } from '../workspace/RightWorkspacePanel';
 
 const THEME_STORAGE_KEY = 'hub_theme_mode';
 
@@ -63,6 +67,7 @@ export function HubShell() {
   const [isRightPanelOpen, setIsRightPanelOpen] = useState(false);
   const [activePanelTab, setActivePanelTab] = useState<RightPanelTab>('sheets');
   const [draftPrompt, setDraftPrompt] = useState('');
+  const [isStreaming, setIsStreaming] = useState(false);
   const searchMountedRef = useRef(false);
 
   const theme = getHubTheme(themeMode);
@@ -135,6 +140,14 @@ export function HubShell() {
   const localRuntimeStatus: LocalRuntimeStatus = isProbingLocal
     ? 'probing'
     : modelsCatalog.localRuntime.status;
+  const compatibilityIssue = getCompatibilityIssue({
+    activeModel,
+    allModels,
+    localRuntimeStatus,
+    agentName: currentAgent.name,
+    requiresTools: currentAgent.requiresTools,
+    requiresVision: currentAgent.requiresVision,
+  });
 
   useEffect(() => {
     if (!searchMountedRef.current) {
@@ -249,6 +262,221 @@ export function HubShell() {
       setThreadActionError(err instanceof Error ? err.message : 'Failed to delete thread');
     }
   };
+
+  const handleOpenPanelForTab = (tab: RightPanelTab) => {
+    setActivePanelTab(tab);
+    setIsRightPanelOpen(true);
+  };
+
+  const mapTurnDtoToMessage = (turn: TurnDto): ChatMessage => ({
+    id: turn.id,
+    role: turn.role,
+    content: turn.content,
+    timestamp: turn.created_at,
+    modelId: turn.model_id,
+    modelName: turn.model_name,
+    modelTier: turn.model_tier,
+    latencyMs: turn.latency_ms,
+    agentId: turn.agent_id,
+    artifacts: turn.artifacts,
+  });
+
+  const handleSendMessage = async () => {
+    const trimmed = draftPrompt.trim();
+    if (!trimmed || isStreaming || compatibilityIssue || !activeModel) {
+      return;
+    }
+
+    const isNewThread = !activeThread;
+    let currentThreadId = activeThread ? activeThread.id : `temp_${Date.now()}`;
+    let currentAssistantId = `temp_asst_${Date.now()}`;
+    const nowIso = new Date().toISOString();
+
+    const userMessage: ChatMessage = {
+      id: `temp_user_${Date.now()}`,
+      role: 'user',
+      content: trimmed,
+      timestamp: nowIso,
+    };
+    const placeholderAssistant: ChatMessage = {
+      id: currentAssistantId,
+      role: 'assistant',
+      content: '',
+      timestamp: nowIso,
+    };
+
+    setDraftPrompt('');
+    setThreadActionError(null);
+    setIsStreaming(true);
+
+    if (isNewThread) {
+      const optimisticThread: ThreadRecord = {
+        id: currentThreadId,
+        title: trimmed.slice(0, 48) || 'New chat',
+        isTitleCustom: false,
+        agentId: activeAgentId,
+        ownerType: identity?.ownerType ?? 'public',
+        ownerId: identity?.ownerId ?? 'public',
+        isPinned: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        messages: [userMessage, placeholderAssistant],
+      };
+      setThreads((prev) => [optimisticThread, ...prev]);
+      setActiveThreadId(currentThreadId);
+    } else {
+      setThreads((prev) =>
+        prev.map((thread) =>
+          thread.id === currentThreadId
+            ? {
+                ...thread,
+                updatedAt: nowIso,
+                messages: [...thread.messages, userMessage, placeholderAssistant],
+              }
+            : thread,
+        ),
+      );
+    }
+
+    try {
+      const stream = streamChatTurn({
+        thread_id: isNewThread ? undefined : currentThreadId,
+        agent_id: currentAgent.id,
+        model_id: activeModel.id,
+        message: trimmed,
+        toggles: {
+          web_search: false,
+          rag: false,
+          voice_auto_speak: false,
+        },
+      });
+
+      for await (const event of stream) {
+        if (event.type === 'turn.started') {
+          const prevThreadId = currentThreadId;
+          const prevAssistantId = currentAssistantId;
+          currentThreadId = event.thread_id;
+          currentAssistantId = event.turn_id;
+
+          setActiveThreadId(currentThreadId);
+          setThreads((prev) =>
+            prev.map((thread) =>
+              thread.id === prevThreadId
+                ? {
+                    ...thread,
+                    id: currentThreadId,
+                    messages: thread.messages.map((msg) =>
+                      msg.id === prevAssistantId ? { ...msg, id: currentAssistantId } : msg,
+                    ),
+                  }
+                : thread,
+            ),
+          );
+        } else if (event.type === 'token.delta') {
+          setThreads((prev) =>
+            prev.map((thread) =>
+              thread.id === currentThreadId
+                ? {
+                    ...thread,
+                    messages: thread.messages.map((msg) =>
+                      msg.id === currentAssistantId
+                        ? { ...msg, content: msg.content + event.delta }
+                        : msg,
+                    ),
+                  }
+                : thread,
+            ),
+          );
+        } else if (event.type === 'artifact.ready') {
+          const artifact: Artifact = event.artifact;
+          setActivePanelTab(
+            artifact.kind === 'sheet'
+              ? 'sheets'
+              : artifact.kind === 'rag_doc'
+                ? 'rag'
+                : 'code',
+          );
+          setThreads((prev) =>
+            prev.map((thread) =>
+              thread.id === currentThreadId
+                ? {
+                    ...thread,
+                    messages: thread.messages.map((msg) =>
+                      msg.id === currentAssistantId
+                        ? { ...msg, artifacts: [...(msg.artifacts ?? []), artifact] }
+                        : msg,
+                    ),
+                  }
+                : thread,
+            ),
+          );
+        } else if (event.type === 'turn.completed') {
+          const completedMsg = mapTurnDtoToMessage(event.turn);
+          const completedThreadId = event.thread_id;
+          setThreads((prev) =>
+            prev.map((thread) => {
+              if (thread.id !== currentThreadId && thread.id !== completedThreadId) {
+                return thread;
+              }
+              return {
+                ...thread,
+                id: completedThreadId,
+                title:
+                  event.refined_title && !thread.isTitleCustom
+                    ? event.refined_title
+                    : thread.title,
+                updatedAt: completedMsg.timestamp,
+                messages: thread.messages.map((msg) =>
+                  msg.id === currentAssistantId ? completedMsg : msg,
+                ),
+              };
+            }),
+          );
+          setIdentity((prev) =>
+            prev && prev.quota
+              ? {
+                  ...prev,
+                  quota: {
+                    ...prev.quota,
+                    turnsUsed: prev.quota.turnsUsed + 1,
+                    threadsUsed: isNewThread ? prev.quota.threadsUsed + 1 : prev.quota.threadsUsed,
+                  },
+                }
+              : prev,
+          );
+        } else if (event.type === 'turn.failed') {
+          setThreadActionError(event.message);
+        }
+      }
+    } catch (err) {
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Unable to complete chat turn';
+      setThreadActionError(message);
+      setThreads((prev) =>
+        prev
+          .map((thread) =>
+            thread.id === currentThreadId
+              ? {
+                  ...thread,
+                  messages: thread.messages.filter(
+                    (msg) => !(msg.id === currentAssistantId && msg.content === ''),
+                  ),
+                }
+              : thread,
+          )
+          .filter((thread) => !(isNewThread && thread.id === currentThreadId && thread.messages.length === 0)),
+      );
+    } finally {
+      setIsStreaming(false);
+    }
+  };
+
+  const activeThreadArtifacts: Artifact[] =
+    activeThread?.messages.flatMap((msg) => msg.artifacts ?? []) ?? [];
 
   const quota = identity?.quota;
 
@@ -444,22 +672,12 @@ export function HubShell() {
           )}
 
           {activeThread && activeThread.messages.length > 0 ? (
-            <div className="mx-auto flex max-w-3xl flex-col gap-4">
-              {activeThread.messages.map((message) => (
-                <div
-                  key={message.id}
-                  className={`flex ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                >
-                  <div
-                    className={`max-w-[85%] text-sm leading-relaxed ${
-                      message.role === 'user' ? theme.userBubble : theme.botBubble
-                    }`}
-                  >
-                    {message.content}
-                  </div>
-                </div>
-              ))}
-            </div>
+            <ChatMessageList
+              theme={theme}
+              messages={activeThread.messages}
+              isStreaming={isStreaming}
+              onOpenPanel={handleOpenPanelForTab}
+            />
           ) : (
             <div className="mx-auto flex h-full max-w-3xl flex-col items-center justify-center text-center">
               <div
@@ -478,6 +696,11 @@ export function HubShell() {
 
         {/* Composer */}
         <div className="shrink-0 px-4 pb-5 pt-2">
+          <GuardrailBanner
+            theme={theme}
+            issue={compatibilityIssue}
+            onSelectModel={setSelectedModelId}
+          />
           <div className={`relative mx-auto max-w-3xl p-3 ${theme.composerWrap}`}>
             {isAgentMenuOpen && (
               <div
@@ -524,6 +747,12 @@ export function HubShell() {
               rows={2}
               value={draftPrompt}
               onChange={(e) => setDraftPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void handleSendMessage();
+                }
+              }}
               placeholder="Message 9-Agent AI Hub..."
               aria-label="Message input"
               className={`w-full resize-none bg-transparent px-2 py-1 text-sm outline-none ${theme.inputText}`}
@@ -550,7 +779,8 @@ export function HubShell() {
               <button
                 type="button"
                 aria-label="Send message"
-                disabled={!draftPrompt.trim()}
+                onClick={() => void handleSendMessage()}
+                disabled={!draftPrompt.trim() || Boolean(compatibilityIssue) || isStreaming}
                 className={`flex h-8 w-8 items-center justify-center rounded-full transition disabled:opacity-40 ${theme.sendBtn}`}
               >
                 <ArrowUp className="h-4 w-4" />
@@ -562,51 +792,13 @@ export function HubShell() {
 
       {/* Right Column: 390px Collapsible Workspace Panel */}
       {isRightPanelOpen && (
-        <aside
-          aria-label="Workspace panel"
-          className={`flex w-[390px] shrink-0 flex-col ${theme.panelBg}`}
-        >
-          <div className={`flex h-14 items-center justify-between border-b px-4 ${theme.divider}`}>
-            <div className="flex items-center gap-1">
-              {(
-                [
-                  { id: 'sheets', label: '03 Sheets', icon: Table2 },
-                  { id: 'rag', label: '07 RAG Docs', icon: FileText },
-                  { id: 'code', label: '09 Code', icon: Code2 },
-                ] as const
-              ).map((tab) => {
-                const Icon = tab.icon;
-                const active = activePanelTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActivePanelTab(tab.id)}
-                    className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                      active ? theme.pillActive : theme.pillIdle
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    <span>{tab.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="flex-1 overflow-y-auto p-4">
-            <div className={`rounded-xl p-4 text-xs ${theme.cardSurface}`}>
-              <p className="font-medium">
-                {activePanelTab === 'sheets' && '03 · Google Sheets Workspace'}
-                {activePanelTab === 'rag' && '07 · RAG Document Index'}
-                {activePanelTab === 'code' && '09 · Code & Live Preview'}
-              </p>
-              <p className={`mt-1.5 ${theme.mutedText}`}>
-                Artifacts generated during your conversation will appear here.
-              </p>
-            </div>
-          </div>
-        </aside>
+        <RightWorkspacePanel
+          theme={theme}
+          activeTab={activePanelTab}
+          artifacts={activeThreadArtifacts}
+          onSelectTab={setActivePanelTab}
+          onClose={() => setIsRightPanelOpen(false)}
+        />
       )}
     </div>
   );

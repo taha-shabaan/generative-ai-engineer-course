@@ -505,4 +505,134 @@ describe('HubShell', () => {
     expect(screen.queryByTestId('agent-lock-indicator')).not.toBeInTheDocument();
     expect(screen.queryByText('Forecast for Cairo?')).not.toBeInTheDocument();
   });
+
+  it('shows Guardrail Banner with 1-click fallback and disables Send on capability mismatch', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/models')) {
+          return Promise.resolve(jsonResponse(DEFAULT_MODELS_PAYLOAD));
+        }
+        if (url.includes('/api/threads')) {
+          return Promise.resolve(jsonResponse({ threads: [] }));
+        }
+        return Promise.resolve(
+          jsonResponse({ owner_type: 'public', owner_id: 'vis_guardrail', quota: null }),
+        );
+      }),
+    );
+
+    render(<HubShell />);
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: /Select Cloud or Local LLM Model Profile/i }),
+      ).toBeInTheDocument(),
+    );
+
+    // Switch to local model qwen2.5:14b (tools: true, vision: false)
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select Cloud or Local LLM Model Profile/i }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /qwen2\.5:14b/i }));
+
+    // Select Food Photo Vision (requires vision: true)
+    fireEvent.click(screen.getByRole('button', { name: /Choose Specialized Agent/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /04 · Food Photo Vision/i }));
+
+    // Type a prompt
+    const input = screen.getByLabelText('Message input');
+    fireEvent.change(input, { target: { value: 'Analyze my lunch plate' } });
+
+    // Guardrail banner renders and Send button is disabled
+    const banner = screen.getByTestId('guardrail-banner');
+    expect(banner).toHaveTextContent(/vision/i);
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+
+    // 1-click fallback switches to Gemini 2.5 Flash and enables Send
+    fireEvent.click(screen.getByRole('button', { name: /Switch to Gemini 2\.5 Flash/i }));
+    expect(screen.queryByTestId('guardrail-banner')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send message' })).not.toBeDisabled();
+  });
+
+  it('streams SSE chat turns, updates Turn-1 title, stamps model/latency, and renders Artifacts in Workspace Panel', async () => {
+    const encoder = new TextEncoder();
+    const sseChunks = [
+      'data: {"type":"turn.started","thread_id":"thr_sse_1","turn_id":"turn_a1","id_correlation":"cor_1"}\n\n',
+      'data: {"type":"token.delta","delta":"Here is "}\n\n',
+      'data: {"type":"token.delta","delta":"your Python parser."}\n\n',
+      'data: {"type":"artifact.ready","artifact":{"id":"art_1","kind":"code","title":"parser.py","path":"src/parser.py","language":"python","content":"def parse():\\n    return 42"}}\n\n',
+      'data: {"type":"turn.completed","thread_id":"thr_sse_1","refined_title":"Python CSV Parser Script","turn":{"id":"turn_a1","role":"assistant","content":"Here is your Python parser.","created_at":"2026-11-29T14:35:00Z","model_id":"gemini-2.5-flash","model_name":"Gemini 2.5 Flash","model_tier":"cloud","latency_ms":420,"artifacts":[{"id":"art_1","kind":"code","title":"parser.py","path":"src/parser.py","language":"python","content":"def parse():\\n    return 42"}]}}\n\n',
+      'data: [DONE]\n\n',
+    ];
+
+    const sseStream = new ReadableStream({
+      start(controller) {
+        for (const chunk of sseChunks) {
+          controller.enqueue(encoder.encode(chunk));
+        }
+        controller.close();
+      },
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/models')) {
+          return Promise.resolve(jsonResponse(DEFAULT_MODELS_PAYLOAD));
+        }
+        if (url.includes('/api/threads')) {
+          return Promise.resolve(jsonResponse({ threads: [] }));
+        }
+        if (url.includes('/api/chat') && init?.method === 'POST') {
+          return Promise.resolve(
+            new Response(sseStream, {
+              status: 200,
+              headers: { 'Content-Type': 'text/event-stream' },
+            }),
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({
+            owner_type: 'public',
+            owner_id: 'vis_sse',
+            quota: {
+              turns_used: 0,
+              turns_limit: 15,
+              threads_used: 0,
+              threads_limit: 5,
+              window_hours: 24,
+            },
+          }),
+        );
+      }),
+    );
+
+    render(<HubShell />);
+    await waitFor(() => expect(screen.getByTestId('quota-turns')).toBeInTheDocument());
+
+    const input = screen.getByLabelText('Message input');
+    fireEvent.change(input, { target: { value: 'write a python csv parser script for me' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+
+    // Assistant response and model/latency stamp appear
+    await waitFor(() =>
+      expect(screen.getByText('Here is your Python parser.')).toBeInTheDocument(),
+    );
+    const stamp = screen.getByTestId('turn-model-stamp');
+    expect(stamp).toHaveTextContent('Gemini 2.5 Flash');
+    expect(stamp).toHaveTextContent(/cloud/i);
+    expect(stamp).toHaveTextContent('420ms');
+
+    // Turn-1 title refined in sidebar and quota incremented
+    expect(screen.getByText('Python CSV Parser Script')).toBeInTheDocument();
+    expect(screen.getByTestId('quota-turns')).toHaveTextContent('1 / 15 turns · 24h');
+
+    // Open Right Workspace Panel and inspect 09 Code artifact
+    fireEvent.click(screen.getByRole('button', { name: /Inspect in Workspace Panel/i }));
+    const panel = screen.getByLabelText('Workspace panel');
+    expect(panel).toHaveTextContent('src/parser.py');
+    expect(panel).toHaveTextContent('def parse():');
+  });
 });

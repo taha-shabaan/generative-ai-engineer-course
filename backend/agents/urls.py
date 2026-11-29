@@ -2,6 +2,7 @@ from django.urls import path
 
 from agents.views import (
     AuthMeView,
+    ChatView,
     ModelsCatalogView,
     ModelsRefreshView,
     ThreadDetailView,
@@ -10,6 +11,7 @@ from agents.views import (
 
 urlpatterns = [
     path('auth/me', AuthMeView.as_view(), name='auth-me'),
+    path('chat', ChatView.as_view(), name='chat'),
     path('models', ModelsCatalogView.as_view(), name='models-catalog'),
     path('models/refresh', ModelsRefreshView.as_view(), name='models-refresh'),
     path('threads', ThreadListCreateView.as_view(), name='threads-list-create'),

@@ -1,15 +1,25 @@
+import json
+import time
 import uuid
 
 from django.db import connection, transaction
-from django.db.models import Q
+from django.db.models import F, Q
+from django.http import StreamingHttpResponse
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from agents.identity import (
     GUEST_THREADS_LIMIT,
+    GUEST_TURNS_LIMIT,
     attach_visitor_cookie,
     build_auth_me_payload,
     resolve_or_create_visitor,
+)
+from agents.llm_factory import (
+    find_suggested_fallback,
+    get_agent_requirements,
+    refine_thread_title,
+    stream_chat_completion,
 )
 from agents.model_catalog import get_models_catalog
 from agents.models import HubUser, Thread, Turn
@@ -318,6 +328,316 @@ class ThreadDetailView(APIView):
                         cursor.execute(f'DELETE FROM {table} WHERE thread_id = %s', [tid])
 
         response = Response(status=204)
+        response['X-Correlation-ID'] = correlation_id
+        attach_visitor_cookie(response, signed_cookie)
+        return response
+
+
+def _error_response(
+    *,
+    code: str,
+    message: str,
+    status: int,
+    correlation_id: str,
+    signed_cookie: str | None,
+    error_class: str = 'permanent',
+    suggested_fallback_model_id: str | None = None,
+) -> Response:
+    payload: dict = {
+        'code': code,
+        'message': message,
+        'id_correlation': correlation_id,
+        'error_class': error_class,
+    }
+    if suggested_fallback_model_id:
+        payload['suggested_fallback_model_id'] = suggested_fallback_model_id
+    response = Response(payload, status=status)
+    response['X-Correlation-ID'] = correlation_id
+    attach_visitor_cookie(response, signed_cookie)
+    return response
+
+
+def _sse_frame(event_payload: dict) -> str:
+    return f'data: {json.dumps(event_payload)}\n\n'
+
+
+class ChatView(APIView):
+    """Synchronous pre-flight validation + ASGI SSE streaming chat endpoint."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        data = request.data if isinstance(request.data, dict) else {}
+
+        message = str(data.get('message', '')).strip()
+        if not message:
+            return _error_response(
+                code='INVALID_MESSAGE',
+                message='Message cannot be empty.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        agent_id = data.get('agent_id', Thread.AGENT_GENERAL)
+        if agent_id not in VALID_AGENT_IDS:
+            return _error_response(
+                code='INVALID_AGENT_ID',
+                message=f'Unsupported agent_id: {agent_id}',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        thread_id = data.get('thread_id')
+        thread: Thread | None = None
+        if thread_id:
+            thread = Thread.objects.filter(thread_id=thread_id, owner=hub_user).first()
+            if thread is None:
+                return _error_response(
+                    code='THREAD_NOT_FOUND',
+                    message='Thread not found.',
+                    status=404,
+                    correlation_id=correlation_id,
+                    signed_cookie=signed_cookie,
+                )
+            if thread.agent_id != agent_id:
+                return _error_response(
+                    code='IMMUTABLE_AGENT_BINDING',
+                    message='A Thread cannot change its Specialized Agent after creation.',
+                    status=400,
+                    correlation_id=correlation_id,
+                    signed_cookie=signed_cookie,
+                )
+
+        # Guest Sandbox limits
+        if hub_user.owner_type == HubUser.OWNER_PUBLIC:
+            if hub_user.turns_used_24h >= GUEST_TURNS_LIMIT:
+                return _error_response(
+                    code='RATE_LIMITED',
+                    message=f'Guest Sandbox is limited to {GUEST_TURNS_LIMIT} turns per 24 hours. Sign in with Google to continue.',
+                    status=429,
+                    correlation_id=correlation_id,
+                    signed_cookie=signed_cookie,
+                    error_class='transient',
+                )
+            if thread is None and hub_user.threads.count() >= GUEST_THREADS_LIMIT:
+                return _error_response(
+                    code='RATE_LIMITED',
+                    message=f'Guest Sandbox is limited to {GUEST_THREADS_LIMIT} active threads. Sign in with Google to continue.',
+                    status=429,
+                    correlation_id=correlation_id,
+                    signed_cookie=signed_cookie,
+                    error_class='transient',
+                )
+
+        # Model & capability pre-flight
+        model_id = str(data.get('model_id') or data.get('model_profile_id') or '').strip()
+        catalog = get_models_catalog()
+        cloud_map = {m['id']: m for m in catalog['cloud']}
+        local_map = {m['id']: m for m in catalog['local']}
+        local_status = catalog['local_runtime']['status']
+
+        reqs = get_agent_requirements(agent_id)
+        requires_tools = reqs['tools']
+        requires_vision = reqs['vision']
+        suggested_fallback = find_suggested_fallback(
+            catalog,
+            requires_tools=requires_tools,
+            requires_vision=requires_vision,
+        )
+
+        model_profile = cloud_map.get(model_id) or local_map.get(model_id)
+
+        if model_profile is None:
+            is_local_hint = model_id.startswith('ollama/') or model_id in local_map or local_status == 'offline'
+            if model_id.startswith('ollama/') or (is_local_hint and model_id not in cloud_map and local_status == 'offline'):
+                return _error_response(
+                    code='LOCAL_RUNTIME_OFFLINE',
+                    message='Local LLM runtime is offline. Start Ollama/LM Studio/vLLM or switch to a Cloud model.',
+                    status=503,
+                    correlation_id=correlation_id,
+                    signed_cookie=signed_cookie,
+                    error_class='transient',
+                    suggested_fallback_model_id=suggested_fallback,
+                )
+            return _error_response(
+                code='UNKNOWN_MODEL',
+                message=f'Unknown model_id: {model_id}',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+                suggested_fallback_model_id=suggested_fallback,
+            )
+
+        if model_profile.get('tier') == 'local' and local_status == 'offline':
+            return _error_response(
+                code='LOCAL_RUNTIME_OFFLINE',
+                message='Local LLM runtime is offline. Switch to a Cloud model to continue.',
+                status=503,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+                error_class='transient',
+                suggested_fallback_model_id=suggested_fallback,
+            )
+
+        if not model_profile.get('available', False):
+            return _error_response(
+                code='MODEL_UNAVAILABLE',
+                message=f"Model '{model_profile['name']}' is not configured on the server.",
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+                suggested_fallback_model_id=suggested_fallback,
+            )
+
+        caps = model_profile.get('capabilities', {})
+        missing_caps = []
+        if requires_tools and not caps.get('tools', False):
+            missing_caps.append('tools')
+        if requires_vision and not caps.get('vision', False):
+            missing_caps.append('vision')
+
+        if missing_caps:
+            return _error_response(
+                code='CAPABILITY_MISMATCH',
+                message=(
+                    f"Model '{model_profile['name']}' lacks required capability "
+                    f"({', '.join(missing_caps)}) for the {agent_id} agent."
+                ),
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+                suggested_fallback_model_id=suggested_fallback,
+            )
+
+        toggles = data.get('toggles') if isinstance(data.get('toggles'), dict) else {}
+        location = data.get('location') if isinstance(data.get('location'), dict) else None
+
+        # Persist thread & user turn before streaming
+        if thread is None:
+            thread = Thread.objects.create(
+                owner=hub_user,
+                agent_id=agent_id,
+                title=message[:48] or 'New chat',
+                is_title_custom=False,
+                last_model_profile_id=model_id,
+            )
+            is_turn_one = True
+        else:
+            is_turn_one = thread.turns.count() == 0
+            if is_turn_one and not thread.is_title_custom:
+                thread.title = message[:48] or 'New chat'
+            thread.last_model_profile_id = model_id
+            thread.save(update_fields=['title', 'last_model_profile_id', 'updated_at'])
+
+        history = [
+            {'role': t.role, 'content': t.content}
+            for t in thread.turns.order_by('created_at')
+        ]
+
+        Turn.objects.create(
+            thread=thread,
+            role=Turn.ROLE_USER,
+            content=message,
+            toggles=toggles,
+        )
+
+        if hub_user.owner_type == HubUser.OWNER_PUBLIC:
+            HubUser.objects.filter(pk=hub_user.pk).update(
+                turns_used_24h=F('turns_used_24h') + 1,
+            )
+
+        assistant_turn_id = uuid.uuid4()
+
+        def event_stream():
+            start_ts = time.monotonic()
+            yield _sse_frame(
+                {
+                    'type': 'turn.started',
+                    'thread_id': str(thread.thread_id),
+                    'turn_id': str(assistant_turn_id),
+                    'id_correlation': correlation_id,
+                }
+            )
+
+            chunks: list[str] = []
+            artifacts: list[dict] = []
+
+            try:
+                for event in stream_chat_completion(
+                    model_profile=model_profile,
+                    agent_id=agent_id,
+                    message=message,
+                    history=history,
+                    toggles=toggles,
+                    location=location,
+                ):
+                    event_type = event.get('type')
+                    if event_type == 'token.delta':
+                        delta = str(event.get('delta', ''))
+                        if delta:
+                            chunks.append(delta)
+                            yield _sse_frame({'type': 'token.delta', 'delta': delta})
+                    elif event_type == 'artifact.ready':
+                        artifact = event.get('artifact')
+                        if isinstance(artifact, dict):
+                            artifacts.append(artifact)
+                            yield _sse_frame({'type': 'artifact.ready', 'artifact': artifact})
+            except Exception as exc:
+                yield _sse_frame(
+                    {
+                        'type': 'turn.failed',
+                        'code': 'STREAM_EXECUTION_FAILED',
+                        'message': str(exc) or 'LLM execution failed mid-stream.',
+                        'error_class': 'transient',
+                        'suggested_fallback_model_id': suggested_fallback,
+                    }
+                )
+                yield 'data: [DONE]\n\n'
+                return
+
+            latency_ms = max(1, int((time.monotonic() - start_ts) * 1000))
+            full_content = ''.join(chunks)
+
+            assistant_turn = Turn.objects.create(
+                id=assistant_turn_id,
+                thread=thread,
+                role=Turn.ROLE_ASSISTANT,
+                content=full_content,
+                model_profile_id=model_profile['id'],
+                model_name=model_profile['name'],
+                model_tier=model_profile['tier'],
+                latency_ms=latency_ms,
+                toggles=toggles,
+                artifacts=artifacts,
+            )
+
+            refined_title: str | None = None
+            if is_turn_one and not thread.is_title_custom:
+                refined_title = refine_thread_title(message, full_content)
+                thread.title = refined_title
+                thread.save(update_fields=['title', 'updated_at'])
+            else:
+                thread.save(update_fields=['updated_at'])
+
+            completed_event: dict = {
+                'type': 'turn.completed',
+                'thread_id': str(thread.thread_id),
+                'turn': _serialize_turn(assistant_turn),
+            }
+            if refined_title:
+                completed_event['refined_title'] = refined_title
+
+            yield _sse_frame(completed_event)
+            yield 'data: [DONE]\n\n'
+
+        response = StreamingHttpResponse(event_stream(), content_type='text/event-stream')
+        response['Cache-Control'] = 'no-cache'
+        response['X-Accel-Buffering'] = 'no'
         response['X-Correlation-ID'] = correlation_id
         attach_visitor_cookie(response, signed_cookie)
         return response
