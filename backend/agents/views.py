@@ -576,6 +576,11 @@ class ChatView(APIView):
 
         toggles = data.get('toggles') if isinstance(data.get('toggles'), dict) else {}
         location = data.get('location') if isinstance(data.get('location'), dict) else None
+        attachment_ids = (
+            [str(item) for item in data['attachment_ids']]
+            if isinstance(data.get('attachment_ids'), list)
+            else None
+        )
 
         # Persist thread & user turn before streaming
         if thread is None:
@@ -635,6 +640,7 @@ class ChatView(APIView):
                     history=history,
                     toggles=toggles,
                     location=location,
+                    attachment_ids=attachment_ids,
                 ):
                     event_type = event.get('type')
                     if event_type == 'token.delta':

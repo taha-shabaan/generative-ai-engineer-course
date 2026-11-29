@@ -6,6 +6,9 @@ from typing import Any
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
+from agents import multimodal
+from agents.capabilities import run_pre_llm_enrichment
+
 AGENT_CAPABILITY_REQUIREMENTS: dict[str, dict[str, bool]] = {
     'general': {'tools': False, 'vision': False},
     'weather': {'tools': True, 'vision': False},
@@ -130,17 +133,37 @@ def stream_chat_completion(
     history: list[dict[str, str]],
     toggles: dict[str, Any],
     location: dict[str, Any] | None = None,
+    attachment_ids: list[str] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """
     Stream token deltas and optional artifacts for a turn using the Pluggable LLM Factory.
     Yields event dicts: {'type': 'token.delta', 'delta': str} or {'type': 'artifact.ready', 'artifact': dict}.
     """
+    enrichment = run_pre_llm_enrichment(
+        message=message,
+        toggles=toggles,
+        attachment_ids=attachment_ids,
+    )
+    for artifact in enrichment['artifacts']:
+        yield {'type': 'artifact.ready', 'artifact': artifact}
+
+    if agent_id == 'image':
+        image_result = multimodal.generate_image_for_prompt(
+            prompt=message,
+            provider=multimodal.get_configured_image_provider(),
+        )
+        artifact = image_result.get('artifact')
+        if isinstance(artifact, dict):
+            yield {'type': 'artifact.ready', 'artifact': artifact}
+        summary = str(image_result.get('summary', '')).strip()
+        if summary:
+            yield {'type': 'token.delta', 'delta': summary}
+        return
+
     llm = create_chat_model(model_profile)
     system_prompt = _AGENT_SYSTEM_PROMPTS.get(agent_id, _AGENT_SYSTEM_PROMPTS['general'])
-    if toggles.get('web_search'):
-        system_prompt += ' Web Search context is enabled.'
-    if toggles.get('rag'):
-        system_prompt += ' RAG document context is enabled.'
+    for block in enrichment['context_blocks']:
+        system_prompt += f'\n\n{block}'
     if location and 'latitude' in location and 'longitude' in location:
         system_prompt += f" User coordinates: ({location['latitude']}, {location['longitude']})."
 
