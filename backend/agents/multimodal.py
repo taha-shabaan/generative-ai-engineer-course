@@ -1,12 +1,87 @@
+import base64
+from collections import OrderedDict
 import html
 import os
+import threading
 import uuid
 from typing import Any
+
+import httpx
 
 _IMAGE_PROVIDER_MODELS: dict[str, str] = {
     'google': 'imagen-3.0-generate-002',
     'openai': 'dall-e-3',
 }
+
+_MAX_STORED_ATTACHMENTS = 100
+_ATTACHMENT_LOCK = threading.Lock()
+_ATTACHMENT_STORE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+
+def store_uploaded_image(filename: str, mime_type: str, raw_bytes: bytes) -> dict[str, Any]:
+    """Store an uploaded image in the bounded in-memory attachment store and return its DTO."""
+    attachment_id = f'att_{uuid.uuid4().hex[:12]}'
+    encoded = base64.b64encode(raw_bytes).decode('ascii')
+    data_url = f'data:{mime_type};base64,{encoded}'
+    record: dict[str, Any] = {
+        'id': attachment_id,
+        'filename': filename,
+        'mime_type': mime_type,
+        'size_bytes': len(raw_bytes),
+        'url': data_url,
+    }
+    with _ATTACHMENT_LOCK:
+        _ATTACHMENT_STORE[attachment_id] = record
+        while len(_ATTACHMENT_STORE) > _MAX_STORED_ATTACHMENTS:
+            _ATTACHMENT_STORE.popitem(last=False)
+    return record
+
+
+def get_uploaded_attachment(attachment_id: str) -> dict[str, Any] | None:
+    """Retrieve a previously uploaded attachment DTO by ID."""
+    with _ATTACHMENT_LOCK:
+        return _ATTACHMENT_STORE.get(attachment_id)
+
+
+class SttUnavailableError(RuntimeError):
+    """Raised when no speech-to-text provider API key is configured."""
+
+
+def transcribe_audio(audio_bytes: bytes, filename: str, mime_type: str) -> dict[str, Any]:
+    """Transcribe an uploaded audio clip using Groq or OpenAI Whisper."""
+    groq_key = os.environ.get('GROQ_API_KEY', '').strip()
+    openai_key = os.environ.get('OPENAI_API_KEY', '').strip()
+
+    if groq_key:
+        endpoint = 'https://api.groq.com/openai/v1/audio/transcriptions'
+        api_key = groq_key
+        model = 'whisper-large-v3-turbo'
+    elif openai_key:
+        endpoint = 'https://api.openai.com/v1/audio/transcriptions'
+        api_key = openai_key
+        model = 'whisper-1'
+    else:
+        raise SttUnavailableError(
+            'Voice transcription requires GROQ_API_KEY or OPENAI_API_KEY to be configured.'
+        )
+
+    response = httpx.post(
+        endpoint,
+        headers={'Authorization': f'Bearer {api_key}'},
+        files={'file': (filename, audio_bytes, mime_type)},
+        data={'model': model, 'response_format': 'verbose_json'},
+        timeout=30.0,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    result: dict[str, Any] = {
+        'transcript': str(payload.get('text', '')).strip(),
+    }
+    if payload.get('language'):
+        result['language'] = str(payload['language'])
+    if payload.get('duration') is not None:
+        result['duration_ms'] = int(float(payload['duration']) * 1000)
+    return result
 
 
 def get_configured_image_provider() -> str:

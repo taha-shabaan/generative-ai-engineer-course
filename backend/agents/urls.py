@@ -11,6 +11,8 @@ from agents.views import (
     SheetsWorkspaceView,
     ThreadDetailView,
     ThreadListCreateView,
+    UploadView,
+    VoiceTranscribeView,
 )
 
 urlpatterns = [
@@ -18,6 +20,8 @@ urlpatterns = [
     path('auth/oauth', AuthOAuthView.as_view(), name='auth-oauth'),
     path('auth/logout', AuthLogoutView.as_view(), name='auth-logout'),
     path('chat', ChatView.as_view(), name='chat'),
+    path('upload', UploadView.as_view(), name='upload'),
+    path('voice/transcribe', VoiceTranscribeView.as_view(), name='voice-transcribe'),
     path('models', ModelsCatalogView.as_view(), name='models-catalog'),
     path('models/refresh', ModelsRefreshView.as_view(), name='models-refresh'),
     path('rag/upload', RagUploadView.as_view(), name='rag-upload'),
