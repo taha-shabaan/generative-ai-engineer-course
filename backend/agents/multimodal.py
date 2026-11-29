@@ -87,7 +87,36 @@ def transcribe_audio(audio_bytes: bytes, filename: str, mime_type: str) -> dict[
 def get_configured_image_provider() -> str:
     """Return the configured Multimodal Provider for Image Gen (ADR 0005)."""
     provider = os.environ.get('IMAGE_PROVIDER', 'google').strip().lower()
+    if provider == 'gemini':
+        return 'google'
     return provider if provider in _IMAGE_PROVIDER_MODELS else 'google'
+
+
+def _build_image_preview_html(
+    *,
+    resolved_provider: str,
+    model_name: str,
+    safe_prompt: str,
+    image_src: str | None = None,
+) -> str:
+    if image_src:
+        safe_src = html.escape(image_src, quote=True)
+        body = (
+            f'<img src="{safe_src}" alt="{safe_prompt}" '
+            f'style="max-width:100%;height:auto;border-radius:8px;display:block;margin:0 auto;" />'
+        )
+    else:
+        body = (
+            f'<div style="padding:24px;border:1px dashed rgba(255,255,255,0.2);border-radius:8px;text-align:center;">'
+            f'API key not configured — preview stub for: <strong>{safe_prompt}</strong>'
+            f'</div>'
+        )
+    return (
+        f'<div style="font-family:sans-serif;padding:16px;background:#0f172a;color:#f8fafc;border-radius:12px;">'
+        f'<div style="font-size:12px;opacity:0.75;margin-bottom:8px;">'
+        f'Multimodal Provider: {html.escape(resolved_provider)} ({html.escape(model_name)})</div>'
+        f'{body}</div>'
+    )
 
 
 def generate_image_for_prompt(
@@ -98,31 +127,73 @@ def generate_image_for_prompt(
     Generate an image artifact via the configured Multimodal Provider
     (Google Imagen 3 or OpenAI DALL-E 3 per ADR 0005).
     """
-    resolved_provider = (provider or get_configured_image_provider()).strip().lower()
+    raw_provider = (provider or get_configured_image_provider()).strip().lower()
+    resolved_provider = 'google' if raw_provider == 'gemini' else raw_provider
     if resolved_provider not in _IMAGE_PROVIDER_MODELS:
         resolved_provider = 'google'
 
     model_name = _IMAGE_PROVIDER_MODELS[resolved_provider]
-    safe_prompt = html.escape(prompt.strip() or 'Studio visual')
+    clean_prompt = prompt.strip() or 'Studio visual'
+    safe_prompt = html.escape(clean_prompt)
     artifact_id = f'img_{uuid.uuid4().hex[:8]}'
+    image_src: str | None = None
 
-    svg_preview = (
-        f'<div style="font-family:sans-serif;padding:16px;background:#0f172a;color:#f8fafc;border-radius:12px;">'
-        f'<div style="font-size:12px;opacity:0.75;margin-bottom:8px;">'
-        f'Multimodal Provider: {html.escape(resolved_provider)} ({html.escape(model_name)})</div>'
-        f'<div style="padding:24px;border:1px dashed rgba(255,255,255,0.2);border-radius:8px;text-align:center;">'
-        f'Generated visual for: <strong>{safe_prompt}</strong>'
-        f'</div></div>'
+    if resolved_provider == 'openai':
+        openai_key = os.environ.get('OPENAI_API_KEY', '').strip()
+        if openai_key:
+            response = httpx.post(
+                'https://api.openai.com/v1/images/generations',
+                headers={'Authorization': f'Bearer {openai_key}'},
+                json={
+                    'model': model_name,
+                    'prompt': clean_prompt,
+                    'n': 1,
+                    'size': '1024x1024',
+                },
+                timeout=60.0,
+            )
+            response.raise_for_status()
+            item = (response.json().get('data') or [{}])[0]
+            if item.get('url'):
+                image_src = str(item['url'])
+            elif item.get('b64_json'):
+                image_src = f"data:image/png;base64,{item['b64_json']}"
+    else:
+        gemini_key = (
+            os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY', '')
+        ).strip()
+        if gemini_key:
+            response = httpx.post(
+                f'https://generativelanguage.googleapis.com/v1beta/models/{model_name}:predict',
+                headers={'x-goog-api-key': gemini_key},
+                json={
+                    'instances': [{'prompt': clean_prompt}],
+                    'parameters': {'sampleCount': 1},
+                },
+                timeout=60.0,
+            )
+            response.raise_for_status()
+            prediction = (response.json().get('predictions') or [{}])[0]
+            b64_data = prediction.get('bytesBase64Encoded')
+            if b64_data:
+                mime_type = str(prediction.get('mimeType') or 'image/png')
+                image_src = f'data:{mime_type};base64,{b64_data}'
+
+    preview_html = _build_image_preview_html(
+        resolved_provider=resolved_provider,
+        model_name=model_name,
+        safe_prompt=safe_prompt,
+        image_src=image_src,
     )
 
     return {
         'provider': resolved_provider,
         'model': model_name,
-        'summary': f'Generated visual via {resolved_provider} ({model_name}) for "{prompt.strip()}".',
+        'summary': f'Generated visual via {resolved_provider} ({model_name}) for "{clean_prompt}".',
         'artifact': {
             'id': artifact_id,
             'kind': 'preview',
             'title': 'generated-image.html',
-            'content': svg_preview,
+            'content': preview_html,
         },
     }

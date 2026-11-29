@@ -64,6 +64,13 @@ function readInitialTheme(): ThemeMode {
   if (typeof window === 'undefined') {
     return 'dark';
   }
+  const param = new URLSearchParams(window.location.search).get('theme')?.toLowerCase();
+  if (param === 'editorial' || param === 'light') {
+    return 'light';
+  }
+  if (param === 'slate' || param === 'dark') {
+    return 'dark';
+  }
   const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
   return stored === 'light' || stored === 'dark' ? stored : 'dark';
 }
@@ -318,7 +325,7 @@ export function HubShell() {
     localRuntimeStatus,
     agentName: currentAgent.name,
     requiresTools: currentAgent.requiresTools,
-    requiresVision: currentAgent.requiresVision,
+    requiresVision: currentAgent.requiresVision || pendingAttachments.length > 0,
   });
 
   useEffect(() => {
@@ -349,7 +356,15 @@ export function HubShell() {
   }, [searchQuery]);
 
   const toggleTheme = () => {
-    setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'));
+    setThemeMode((prev) => {
+      const next: ThemeMode = prev === 'dark' ? 'light' : 'dark';
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        url.searchParams.set('theme', next === 'light' ? 'editorial' : 'slate');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+      return next;
+    });
   };
 
   const handleGoogleSignIn = () => {

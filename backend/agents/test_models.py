@@ -188,3 +188,14 @@ class ModelsCatalogEndpointTests(APITestCase):
         self.assertEqual(data['local_runtime']['status'], 'offline')
         self.assertIsNone(data['local_runtime']['engine'])
         self.assertTrue(len(data['cloud']) > 0)
+
+    @patch.dict(os.environ, {'GROQ_API_KEY': 'test-groq-key'}, clear=False)
+    @patch('langchain_openai.ChatOpenAI')
+    def test_create_chat_model_parameterizes_groq_model_id(self, mock_chat_openai):
+        from agents.llm_factory import create_chat_model
+
+        create_chat_model({'id': 'groq/llama-3.1-8b-instant', 'provider': 'Groq', 'tier': 'cloud'})
+        self.assertEqual(mock_chat_openai.call_args.kwargs['model'], 'llama-3.1-8b-instant')
+
+        create_chat_model({'id': 'groq-llama-3.3-70b', 'provider': 'Groq', 'tier': 'cloud'})
+        self.assertEqual(mock_chat_openai.call_args.kwargs['model'], 'groq-llama-3.3-70b')

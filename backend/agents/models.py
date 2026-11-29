@@ -1,7 +1,22 @@
 import uuid
+from collections.abc import Sequence
 
-from django.db import models
+from django.db import connection, models
 from django.utils import timezone
+
+LANGGRAPH_CHECKPOINT_TABLES = ('checkpoints', 'checkpoint_blobs', 'checkpoint_writes')
+
+
+def purge_langgraph_checkpoints(thread_ids: Sequence[str]) -> None:
+    """Delete LangGraph PostgresSaver checkpoint rows for the given thread IDs if tables exist."""
+    ids = [str(tid) for tid in thread_ids if str(tid)]
+    if not ids:
+        return
+    with connection.cursor() as cursor:
+        for table in LANGGRAPH_CHECKPOINT_TABLES:
+            cursor.execute('SELECT to_regclass(%s)', [table])
+            if cursor.fetchone()[0] is not None:
+                cursor.execute(f'DELETE FROM {table} WHERE thread_id = ANY(%s)', [ids])
 
 
 class HubUser(models.Model):
@@ -151,7 +166,8 @@ class RagDocument(models.Model):
     chunks = models.PositiveIntegerField(default=1)
     size = models.CharField(max_length=32, default='1 KB')
     status = models.CharField(max_length=16, choices=STATUS_CHOICES, default=STATUS_READY)
-    vector_store = models.CharField(max_length=32, default='pinecone')
+    vector_store = models.CharField(max_length=32, default='pgvector')
+    content_chunks = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

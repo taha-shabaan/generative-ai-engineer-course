@@ -362,3 +362,44 @@ class ChatEndpointTests(APITestCase):
         self.assertEqual(mock_image_gen_2.call_args.kwargs.get('provider'), 'openai')
         self.assertIn('Generated studio product render via OpenAI DALL-E 3.', img_body)
         self.assertIn('"type": "artifact.ready"', img_body)
+
+    def test_unknown_cloud_model_returns_400_even_when_local_runtime_offline(self):
+        offline_catalog = {
+            'cloud': [
+                {
+                    'id': 'gemini-2.5-flash',
+                    'name': 'Gemini 2.5 Flash',
+                    'provider': 'Google',
+                    'tier': 'cloud',
+                    'runtime': 'cloud',
+                    'available': True,
+                    'capabilities': {'tools': True, 'vision': True, 'fast': True, 'reasoning': False},
+                }
+            ],
+            'local': [],
+            'local_runtime': {'status': 'offline', 'engine': None},
+        }
+        with patch('agents.views.get_models_catalog', return_value=offline_catalog):
+            cloud_resp = self.client.post(
+                '/api/chat',
+                {
+                    'agent_id': 'general',
+                    'model_id': 'nonexistent-cloud-model',
+                    'message': 'Hello',
+                },
+                format='json',
+            )
+            local_resp = self.client.post(
+                '/api/chat',
+                {
+                    'agent_id': 'general',
+                    'model_id': 'local/qwen2.5:14b',
+                    'message': 'Hello',
+                },
+                format='json',
+            )
+
+        self.assertEqual(cloud_resp.status_code, 400)
+        self.assertEqual(cloud_resp.json()['code'], 'UNKNOWN_MODEL')
+        self.assertEqual(local_resp.status_code, 503)
+        self.assertEqual(local_resp.json()['code'], 'LOCAL_RUNTIME_OFFLINE')

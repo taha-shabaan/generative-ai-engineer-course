@@ -1,8 +1,9 @@
 import json
+import os
 import time
 import uuid
 
-from django.db import connection, transaction
+from django.db import transaction
 from django.db.models import F, Q
 from django.http import StreamingHttpResponse
 from rest_framework.parsers import FormParser, MultiPartParser
@@ -31,7 +32,14 @@ from agents.llm_factory import (
     stream_chat_completion,
 )
 from agents.model_catalog import get_models_catalog
-from agents.models import HubUser, RagDocument, Thread, Turn, WorkspaceSheet
+from agents.models import (
+    HubUser,
+    RagDocument,
+    Thread,
+    Turn,
+    WorkspaceSheet,
+    purge_langgraph_checkpoints,
+)
 
 _DEFAULT_SANDBOX_SHEET_ROWS = [
     {
@@ -62,6 +70,45 @@ VALID_AGENT_IDS = {choice[0] for choice in Thread.AGENT_CHOICES}
 
 def _correlation_id_from(request) -> str:
     return request.headers.get('X-Correlation-ID') or f'cor_{uuid.uuid4().hex}'
+
+
+def _json_response(
+    payload: dict | None = None,
+    *,
+    status: int = 200,
+    correlation_id: str,
+    signed_cookie: str | None = None,
+) -> Response:
+    response = Response(payload, status=status) if payload is not None else Response(status=status)
+    response['X-Correlation-ID'] = correlation_id
+    attach_visitor_cookie(response, signed_cookie)
+    return response
+
+
+def _error_response(
+    *,
+    code: str,
+    message: str,
+    status: int,
+    correlation_id: str,
+    signed_cookie: str | None,
+    error_class: str = 'permanent',
+    suggested_fallback_model_id: str | None = None,
+) -> Response:
+    payload: dict = {
+        'code': code,
+        'message': message,
+        'id_correlation': correlation_id,
+        'error_class': error_class,
+    }
+    if suggested_fallback_model_id:
+        payload['suggested_fallback_model_id'] = suggested_fallback_model_id
+    return _json_response(
+        payload,
+        status=status,
+        correlation_id=correlation_id,
+        signed_cookie=signed_cookie,
+    )
 
 
 def _serialize_turn(turn: Turn) -> dict:
@@ -226,10 +273,12 @@ class ThreadListCreateView(APIView):
             ).distinct()
 
         threads = [_serialize_thread(thread) for thread in queryset.order_by('-is_pinned', '-updated_at')]
-        response = Response({'threads': threads}, status=200)
-        response['X-Correlation-ID'] = correlation_id
-        attach_visitor_cookie(response, signed_cookie)
-        return response
+        return _json_response(
+            {'threads': threads},
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
 
     def post(self, request):
         correlation_id = _correlation_id_from(request)
@@ -239,34 +288,24 @@ class ThreadListCreateView(APIView):
             hub_user.owner_type == HubUser.OWNER_PUBLIC
             and hub_user.threads.count() >= GUEST_THREADS_LIMIT
         ):
-            response = Response(
-                {
-                    'code': 'RATE_LIMITED',
-                    'message': f'Guest Sandbox is limited to {GUEST_THREADS_LIMIT} active threads. Sign in with Google to continue.',
-                    'id_correlation': correlation_id,
-                    'error_class': 'permanent',
-                },
+            return _error_response(
+                code='RATE_LIMITED',
+                message=f'Guest Sandbox is limited to {GUEST_THREADS_LIMIT} active threads. Sign in with Google to continue.',
                 status=429,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
             )
-            response['X-Correlation-ID'] = correlation_id
-            attach_visitor_cookie(response, signed_cookie)
-            return response
 
         data = request.data if isinstance(request.data, dict) else {}
         agent_id = data.get('agent_id', Thread.AGENT_GENERAL)
         if agent_id not in VALID_AGENT_IDS:
-            response = Response(
-                {
-                    'code': 'INVALID_AGENT_ID',
-                    'message': f'Unsupported agent_id: {agent_id}',
-                    'id_correlation': correlation_id,
-                    'error_class': 'permanent',
-                },
+            return _error_response(
+                code='INVALID_AGENT_ID',
+                message=f'Unsupported agent_id: {agent_id}',
                 status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
             )
-            response['X-Correlation-ID'] = correlation_id
-            attach_visitor_cookie(response, signed_cookie)
-            return response
 
         raw_title = data.get('title')
         title = str(raw_title).strip() if raw_title is not None and str(raw_title).strip() else 'New chat'
@@ -278,13 +317,12 @@ class ThreadListCreateView(APIView):
             title=title[:255],
             is_title_custom=is_title_custom,
         )
-        response = Response(_serialize_thread(thread), status=201)
-        response['X-Correlation-ID'] = correlation_id
-        attach_visitor_cookie(response, signed_cookie)
-        return response
-
-
-LANGGRAPH_CHECKPOINT_TABLES = ('checkpoints', 'checkpoint_blobs', 'checkpoint_writes')
+        return _json_response(
+            _serialize_thread(thread),
+            status=201,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
 
 
 class ThreadDetailView(APIView):
@@ -306,73 +344,55 @@ class ThreadDetailView(APIView):
         hub_user, signed_cookie = resolve_or_create_visitor(request)
         thread = self._get_owned_thread(hub_user, thread_id)
         if thread is None:
-            response = Response(
-                {
-                    'code': 'THREAD_NOT_FOUND',
-                    'message': 'Thread not found.',
-                    'id_correlation': correlation_id,
-                    'error_class': 'permanent',
-                },
+            return _error_response(
+                code='THREAD_NOT_FOUND',
+                message='Thread not found.',
                 status=404,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
             )
-            response['X-Correlation-ID'] = correlation_id
-            attach_visitor_cookie(response, signed_cookie)
-            return response
 
-        response = Response(_serialize_thread(thread), status=200)
-        response['X-Correlation-ID'] = correlation_id
-        attach_visitor_cookie(response, signed_cookie)
-        return response
+        return _json_response(
+            _serialize_thread(thread),
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
 
     def patch(self, request, thread_id):
         correlation_id = _correlation_id_from(request)
         hub_user, signed_cookie = resolve_or_create_visitor(request)
         thread = self._get_owned_thread(hub_user, thread_id)
         if thread is None:
-            response = Response(
-                {
-                    'code': 'THREAD_NOT_FOUND',
-                    'message': 'Thread not found.',
-                    'id_correlation': correlation_id,
-                    'error_class': 'permanent',
-                },
+            return _error_response(
+                code='THREAD_NOT_FOUND',
+                message='Thread not found.',
                 status=404,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
             )
-            response['X-Correlation-ID'] = correlation_id
-            attach_visitor_cookie(response, signed_cookie)
-            return response
 
         data = request.data if isinstance(request.data, dict) else {}
         if 'agent_id' in data and data['agent_id'] != thread.agent_id:
-            response = Response(
-                {
-                    'code': 'IMMUTABLE_AGENT_BINDING',
-                    'message': 'A Thread cannot change its Specialized Agent after creation.',
-                    'id_correlation': correlation_id,
-                    'error_class': 'permanent',
-                },
+            return _error_response(
+                code='IMMUTABLE_AGENT_BINDING',
+                message='A Thread cannot change its Specialized Agent after creation.',
                 status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
             )
-            response['X-Correlation-ID'] = correlation_id
-            attach_visitor_cookie(response, signed_cookie)
-            return response
 
         update_fields = ['updated_at']
         if 'title' in data:
             new_title = str(data['title']).strip()
             if not new_title:
-                response = Response(
-                    {
-                        'code': 'INVALID_TITLE',
-                        'message': 'Thread title cannot be empty.',
-                        'id_correlation': correlation_id,
-                        'error_class': 'permanent',
-                    },
+                return _error_response(
+                    code='INVALID_TITLE',
+                    message='Thread title cannot be empty.',
                     status=400,
+                    correlation_id=correlation_id,
+                    signed_cookie=signed_cookie,
                 )
-                response['X-Correlation-ID'] = correlation_id
-                attach_visitor_cookie(response, signed_cookie)
-                return response
             thread.title = new_title[:255]
             thread.is_title_custom = True
             update_fields.extend(['title', 'is_title_custom'])
@@ -382,66 +402,36 @@ class ThreadDetailView(APIView):
             update_fields.append('is_pinned')
 
         thread.save(update_fields=update_fields)
-        response = Response(_serialize_thread(thread), status=200)
-        response['X-Correlation-ID'] = correlation_id
-        attach_visitor_cookie(response, signed_cookie)
-        return response
+        return _json_response(
+            _serialize_thread(thread),
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
 
     def delete(self, request, thread_id):
         correlation_id = _correlation_id_from(request)
         hub_user, signed_cookie = resolve_or_create_visitor(request)
         thread = self._get_owned_thread(hub_user, thread_id)
         if thread is None:
-            response = Response(
-                {
-                    'code': 'THREAD_NOT_FOUND',
-                    'message': 'Thread not found.',
-                    'id_correlation': correlation_id,
-                    'error_class': 'permanent',
-                },
+            return _error_response(
+                code='THREAD_NOT_FOUND',
+                message='Thread not found.',
                 status=404,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
             )
-            response['X-Correlation-ID'] = correlation_id
-            attach_visitor_cookie(response, signed_cookie)
-            return response
 
         tid = str(thread.thread_id)
         with transaction.atomic():
             thread.delete()
-            with connection.cursor() as cursor:
-                for table in LANGGRAPH_CHECKPOINT_TABLES:
-                    cursor.execute('SELECT to_regclass(%s)', [table])
-                    if cursor.fetchone()[0] is not None:
-                        cursor.execute(f'DELETE FROM {table} WHERE thread_id = %s', [tid])
+            purge_langgraph_checkpoints([tid])
 
-        response = Response(status=204)
-        response['X-Correlation-ID'] = correlation_id
-        attach_visitor_cookie(response, signed_cookie)
-        return response
-
-
-def _error_response(
-    *,
-    code: str,
-    message: str,
-    status: int,
-    correlation_id: str,
-    signed_cookie: str | None,
-    error_class: str = 'permanent',
-    suggested_fallback_model_id: str | None = None,
-) -> Response:
-    payload: dict = {
-        'code': code,
-        'message': message,
-        'id_correlation': correlation_id,
-        'error_class': error_class,
-    }
-    if suggested_fallback_model_id:
-        payload['suggested_fallback_model_id'] = suggested_fallback_model_id
-    response = Response(payload, status=status)
-    response['X-Correlation-ID'] = correlation_id
-    attach_visitor_cookie(response, signed_cookie)
-    return response
+        return _json_response(
+            status=204,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
 
 
 def _sse_frame(event_payload: dict) -> str:
@@ -547,8 +537,7 @@ class ChatView(APIView):
         model_profile = cloud_map.get(model_id) or local_map.get(model_id)
 
         if model_profile is None:
-            is_local_hint = model_id.startswith('ollama/') or model_id in local_map or local_status == 'offline'
-            if model_id.startswith('ollama/') or (is_local_hint and model_id not in cloud_map and local_status == 'offline'):
+            if model_id.startswith(('ollama/', 'local/')):
                 return _error_response(
                     code='LOCAL_RUNTIME_OFFLINE',
                     message='Local LLM runtime is offline. Start Ollama/LM Studio/vLLM or switch to a Cloud model.',
@@ -610,11 +599,6 @@ class ChatView(APIView):
 
         toggles = data.get('toggles') if isinstance(data.get('toggles'), dict) else {}
         location = data.get('location') if isinstance(data.get('location'), dict) else None
-        attachment_ids = (
-            [str(item) for item in data['attachment_ids']]
-            if isinstance(data.get('attachment_ids'), list)
-            else None
-        )
 
         # Persist thread & user turn before streaming
         if thread is None:
@@ -915,10 +899,12 @@ class SheetsWorkspaceView(APIView):
             sheet.rows = list(_DEFAULT_SANDBOX_SHEET_ROWS)
             sheet.save(update_fields=['rows', 'updated_at'])
 
-        response = Response(self._serialize(sheet, hub_user), status=200)
-        response['X-Correlation-ID'] = correlation_id
-        attach_visitor_cookie(response, signed_cookie)
-        return response
+        return _json_response(
+            self._serialize(sheet, hub_user),
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
 
     def put(self, request):
         correlation_id = _correlation_id_from(request)
@@ -926,15 +912,12 @@ class SheetsWorkspaceView(APIView):
         data = request.data if isinstance(request.data, dict) else {}
         cleaned_rows = _sanitize_sheet_rows(data.get('rows'))
         if cleaned_rows is None:
-            return Response(
-                {
-                    'code': 'INVALID_SHEET_ROWS',
-                    'message': 'rows must be a list of sheet row objects.',
-                    'id_correlation': correlation_id,
-                    'error_class': 'permanent',
-                },
+            return _error_response(
+                code='INVALID_SHEET_ROWS',
+                message='rows must be a list of sheet row objects.',
                 status=400,
-                headers={'X-Correlation-ID': correlation_id},
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
             )
 
         sheet_name = str(data.get('sheet_name') or 'Q4_AI_Hub_Tracker').strip()[:150] or 'Q4_AI_Hub_Tracker'
@@ -945,10 +928,12 @@ class SheetsWorkspaceView(APIView):
                 'rows': cleaned_rows,
             },
         )
-        response = Response(self._serialize(sheet, hub_user), status=200)
-        response['X-Correlation-ID'] = correlation_id
-        attach_visitor_cookie(response, signed_cookie)
-        return response
+        return _json_response(
+            self._serialize(sheet, hub_user),
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
 
 
 def _format_file_size(num_bytes: int) -> str:
@@ -957,23 +942,39 @@ def _format_file_size(num_bytes: int) -> str:
     return f'{max(1, round(num_bytes / 1024))} KB'
 
 
-def _extract_pdf_stats(uploaded_file) -> tuple[int, int]:
-    """Return (pages, chunks) for an uploaded PDF using pypdf if available, else byte-size estimate."""
+def _chunk_text(text: str, chunk_size: int = 800) -> list[str]:
+    cleaned = ' '.join(text.split())
+    if not cleaned:
+        return []
+    return [cleaned[i : i + chunk_size] for i in range(0, len(cleaned), chunk_size)]
+
+
+def _extract_pdf_pages_and_chunks(uploaded_file) -> tuple[int, list[str]]:
+    """Return (pages, text_chunks) for an uploaded PDF using pypdf or UTF-8 fallback."""
     raw_bytes = uploaded_file.read()
     uploaded_file.seek(0)
+    extracted_text = ''
+    pages = 1
     try:
         import io
         from pypdf import PdfReader
 
         reader = PdfReader(io.BytesIO(raw_bytes))
         pages = max(1, len(reader.pages))
-        text_len = sum(len(page.extract_text() or '') for page in reader.pages)
-        chunks = max(1, (text_len + 799) // 800) if text_len > 0 else pages
-        return pages, chunks
+        extracted_text = '\n'.join(page.extract_text() or '' for page in reader.pages).strip()
     except Exception:
-        estimated_pages = max(1, raw_bytes.count(b'/Type /Page'))
-        estimated_chunks = max(estimated_pages, (len(raw_bytes) + 1999) // 2000)
-        return estimated_pages, estimated_chunks
+        pages = max(1, raw_bytes.count(b'/Type /Page'))
+
+    if not extracted_text:
+        decoded = raw_bytes.decode('utf-8', errors='ignore')
+        lines = [
+            line.strip()
+            for line in decoded.splitlines()
+            if line.strip() and not line.strip().startswith(('%PDF', '%%EOF'))
+        ]
+        extracted_text = '\n'.join(lines)
+
+    return pages, _chunk_text(extracted_text)
 
 
 class RagUploadView(APIView):
@@ -988,46 +989,43 @@ class RagUploadView(APIView):
         hub_user, signed_cookie = resolve_or_create_visitor(request)
         uploaded_file = request.FILES.get('file')
         if uploaded_file is None:
-            return Response(
-                {
-                    'code': 'MISSING_FILE',
-                    'message': 'A PDF file is required in form field "file".',
-                    'id_correlation': correlation_id,
-                    'error_class': 'permanent',
-                },
+            return _error_response(
+                code='MISSING_FILE',
+                message='A PDF file is required in form field "file".',
                 status=400,
-                headers={'X-Correlation-ID': correlation_id},
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
             )
 
         filename = str(getattr(uploaded_file, 'name', '') or 'document.pdf')
         content_type = str(getattr(uploaded_file, 'content_type', '') or '')
         if not (filename.lower().endswith('.pdf') or content_type == 'application/pdf'):
-            return Response(
-                {
-                    'code': 'UNSUPPORTED_FILE_TYPE',
-                    'message': 'Only PDF files are supported for RAG indexing.',
-                    'id_correlation': correlation_id,
-                    'error_class': 'permanent',
-                },
+            return _error_response(
+                code='UNSUPPORTED_FILE_TYPE',
+                message='Only PDF files are supported for RAG indexing.',
                 status=400,
-                headers={'X-Correlation-ID': correlation_id},
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
             )
 
-        pages, chunks = _extract_pdf_stats(uploaded_file)
+        pages, text_chunks = _extract_pdf_pages_and_chunks(uploaded_file)
+        chunks_count = max(1, len(text_chunks))
         size_label = _format_file_size(int(getattr(uploaded_file, 'size', 0) or 0))
-        vector_store = str(request.data.get('vector_store') or 'pinecone').strip() or 'pinecone'
+        default_store = os.environ.get('ENV_VECTOR_STORE_PROVIDER', 'pgvector').strip() or 'pgvector'
+        vector_store = str(request.data.get('vector_store') or default_store).strip() or default_store
 
         doc = RagDocument.objects.create(
             owner=hub_user,
             name=filename[:255],
             pages=pages,
-            chunks=chunks,
+            chunks=chunks_count,
             size=size_label,
             status=RagDocument.STATUS_READY,
             vector_store=vector_store[:32],
+            content_chunks=text_chunks,
         )
 
-        response = Response(
+        return _json_response(
             {
                 'id': str(doc.id),
                 'name': doc.name,
@@ -1037,7 +1035,6 @@ class RagUploadView(APIView):
                 'status': doc.status,
             },
             status=201,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
         )
-        response['X-Correlation-ID'] = correlation_id
-        attach_visitor_cookie(response, signed_cookie)
-        return response

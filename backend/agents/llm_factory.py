@@ -90,8 +90,9 @@ def create_chat_model(model_profile: dict[str, Any]) -> BaseChatModel:
 
     if provider == 'Groq':
         api_key = os.environ.get('GROQ_API_KEY', '')
+        groq_model = model_id.removeprefix('groq/')
         return ChatOpenAI(
-            model='llama-3.3-70b-versatile',
+            model=groq_model,
             base_url=_PROVIDER_BASE_URLS['Groq'],
             api_key=api_key,
             streaming=True,

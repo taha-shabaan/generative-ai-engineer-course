@@ -116,3 +116,47 @@ class ChatMultimodalInputsTests(APITestCase):
         self.assertEqual(last_human.content[0]['text'], 'Analyze this meal')
         self.assertEqual(last_human.content[1]['type'], 'image_url')
         self.assertTrue(last_human.content[1]['image_url']['url'].startswith('data:image/png;base64,'))
+
+
+class ImageGenerationProviderTests(APITestCase):
+    def test_generate_image_invokes_openai_when_configured(self):
+        from agents import multimodal
+
+        mock_response = MagicMock()
+        mock_response.raise_for_status.return_value = None
+        mock_response.json.return_value = {
+            'data': [{'url': 'https://example.com/dalle-render.png'}]
+        }
+
+        with (
+            patch.dict('os.environ', {'OPENAI_API_KEY': 'test-openai-key', 'IMAGE_PROVIDER': 'openai'}, clear=False),
+            patch('agents.multimodal.httpx.post', return_value=mock_response) as mock_post,
+        ):
+            result = multimodal.generate_image_for_prompt('Espresso machine on travertine')
+
+        mock_post.assert_called_once()
+        self.assertIn('api.openai.com/v1/images/generations', mock_post.call_args[0][0])
+        self.assertEqual(result['provider'], 'openai')
+        self.assertEqual(result['model'], 'dall-e-3')
+        self.assertIn('https://example.com/dalle-render.png', result['artifact']['content'])
+
+    def test_generate_image_invokes_gemini_when_configured(self):
+        from agents import multimodal
+
+        mock_response = MagicMock()
+        mock_response.raise_for_status.return_value = None
+        mock_response.json.return_value = {
+            'predictions': [{'bytesBase64Encoded': 'iVBORw0KGgo=', 'mimeType': 'image/png'}]
+        }
+
+        with (
+            patch.dict('os.environ', {'GEMINI_API_KEY': 'test-gemini-key', 'IMAGE_PROVIDER': 'gemini'}, clear=False),
+            patch('agents.multimodal.httpx.post', return_value=mock_response) as mock_post,
+        ):
+            result = multimodal.generate_image_for_prompt('Sunset over desert')
+
+        mock_post.assert_called_once()
+        self.assertIn('generativelanguage.googleapis.com', mock_post.call_args[0][0])
+        self.assertEqual(result['provider'], 'google')
+        self.assertEqual(result['model'], 'imagen-3.0-generate-002')
+        self.assertIn('data:image/png;base64,iVBORw0KGgo=', result['artifact']['content'])

@@ -38,6 +38,15 @@ function isSameCalendarDay(isoDate: string, reference: Date): boolean {
   );
 }
 
+function isWithinLast7Days(isoDate: string, reference: Date): boolean {
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) {
+    return false;
+  }
+  const sevenDaysAgoMs = reference.getTime() - 7 * 24 * 60 * 60 * 1000;
+  return parsed.getTime() >= sevenDaysAgoMs;
+}
+
 export function SidebarThreadList({
   theme,
   threads,
@@ -59,7 +68,16 @@ export function SidebarThreadList({
     (thread) => !thread.isPinned && isSameCalendarDay(thread.updatedAt, now),
   );
   const previousThreads = threads.filter(
-    (thread) => !thread.isPinned && !isSameCalendarDay(thread.updatedAt, now),
+    (thread) =>
+      !thread.isPinned &&
+      !isSameCalendarDay(thread.updatedAt, now) &&
+      isWithinLast7Days(thread.updatedAt, now),
+  );
+  const olderThreads = threads.filter(
+    (thread) =>
+      !thread.isPinned &&
+      !isSameCalendarDay(thread.updatedAt, now) &&
+      !isWithinLast7Days(thread.updatedAt, now),
   );
 
   const commitRename = (threadId: string) => {
@@ -259,6 +277,7 @@ export function SidebarThreadList({
             {renderSection('Pinned', pinnedThreads)}
             {renderSection('Today', todayThreads)}
             {renderSection('Previous 7 Days', previousThreads)}
+            {renderSection('Older', olderThreads)}
           </>
         )}
       </div>

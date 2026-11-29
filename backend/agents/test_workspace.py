@@ -83,3 +83,25 @@ class WorkspaceEndpointsTests(TestCase):
             b''.join(chat_resp.streaming_content)
 
         self.assertEqual(captured_kwargs.get('attachment_ids'), [doc_payload['id']])
+
+    def test_rag_upload_defaults_to_pgvector_and_retrieves_extracted_chunks(self):
+        from agents.capabilities import retrieve_rag_context
+        from agents.models import RagDocument
+
+        pdf_bytes = (
+            b'%PDF-1.4\n'
+            b'Pgvector hybrid retrieval reduces query latency by 40 percent in production.\n'
+            b'%%EOF\n'
+        )
+        pdf_file = SimpleUploadedFile('rag-notes.pdf', pdf_bytes, content_type='application/pdf')
+        upload_resp = self.client.post('/api/rag/upload', {'file': pdf_file})
+        self.assertEqual(upload_resp.status_code, 201)
+        doc_id = upload_resp.json()['id']
+
+        doc = RagDocument.objects.get(id=doc_id)
+        self.assertEqual(doc.vector_store, 'pgvector')
+
+        chunks = retrieve_rag_context('hybrid retrieval latency', attachment_ids=[doc_id])
+        self.assertGreater(len(chunks), 0)
+        self.assertEqual(chunks[0]['source'], 'rag-notes.pdf')
+        self.assertIn('Pgvector hybrid retrieval', chunks[0]['content'])

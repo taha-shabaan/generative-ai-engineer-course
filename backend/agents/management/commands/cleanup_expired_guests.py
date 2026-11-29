@@ -1,13 +1,12 @@
 from datetime import timedelta
 
 from django.core.management.base import BaseCommand
-from django.db import connection, transaction
+from django.db import transaction
 from django.utils import timezone
 
-from agents.models import HubUser, Thread
+from agents.models import HubUser, Thread, purge_langgraph_checkpoints
 
 DEFAULT_TTL_DAYS = 14
-LANGGRAPH_CHECKPOINT_TABLES = ('checkpoints', 'checkpoint_blobs', 'checkpoint_writes')
 
 
 class Command(BaseCommand):
@@ -53,13 +52,7 @@ class Command(BaseCommand):
             return
 
         with transaction.atomic():
-            if expired_thread_ids:
-                with connection.cursor() as cursor:
-                    for table in LANGGRAPH_CHECKPOINT_TABLES:
-                        cursor.execute('SELECT to_regclass(%s)', [table])
-                        if cursor.fetchone()[0] is not None:
-                            cursor.execute(f'DELETE FROM {table} WHERE thread_id = ANY(%s)', [expired_thread_ids])
-
+            purge_langgraph_checkpoints(expired_thread_ids)
             deleted_count, _ = HubUser.objects.filter(id__in=expired_user_ids).delete()
 
         self.stdout.write(

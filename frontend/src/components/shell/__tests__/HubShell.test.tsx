@@ -1349,4 +1349,150 @@ describe('HubShell', () => {
       'Alexandria is 24C and breezy.',
     );
   });
+
+  it('reads ?theme=editorial from URL query param and syncs ?theme= on toggle', async () => {
+    window.history.replaceState({}, '', '/?theme=editorial');
+    vi.stubGlobal(
+      'fetch',
+      createFetchStub({
+        owner_type: 'public',
+        owner_id: 'vis_url_theme',
+        quota: null,
+      }),
+    );
+
+    render(<HubShell />);
+    expect(screen.getByTestId('hub-shell')).toHaveAttribute('data-theme-mode', 'light');
+
+    fireEvent.click(screen.getByRole('button', { name: /Switch to Slate dark theme/i }));
+    expect(screen.getByTestId('hub-shell')).toHaveAttribute('data-theme-mode', 'dark');
+    expect(window.location.search).toContain('theme=slate');
+
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('triggers vision guardrail banner when an image is attached on a non-vision model', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/api/auth/me')) {
+          return new Response(
+            JSON.stringify({ owner_type: 'public', owner_id: 'vis_attach_guardrail', quota: null }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/api/threads')) {
+          return new Response(JSON.stringify({ threads: [] }), { status: 200 });
+        }
+        if (url.includes('/api/models')) {
+          return new Response(JSON.stringify(DEFAULT_MODELS_PAYLOAD), { status: 200 });
+        }
+        if (url.endsWith('/api/upload')) {
+          return new Response(
+            JSON.stringify({
+              id: 'att_img_guardrail',
+              filename: 'chart.png',
+              mime_type: 'image/png',
+              size_bytes: 128,
+              url: 'data:image/png;base64,iVBORw0KGgo=',
+            }),
+            { status: 201 },
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+
+    render(<HubShell />);
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: /Select Cloud or Local LLM Model Profile/i }),
+      ).toBeInTheDocument(),
+    );
+
+    // Switch to Food agent to upload an image attachment, then switch back to General Assistant
+    fireEvent.click(screen.getByRole('button', { name: /Choose Specialized Agent/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /04 · Food Photo Vision/i }));
+
+    const fileInput = screen.getByLabelText('Upload meal image') as HTMLInputElement;
+    const imgFile = new File(['png-bytes'], 'chart.png', { type: 'image/png' });
+    fireEvent.change(fileInput, { target: { files: [imgFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText('chart.png')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose Specialized Agent/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /General Assistant/i }));
+
+    // Switch to non-vision local model qwen2.5:14b while General Assistant is active
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select Cloud or Local LLM Model Profile/i }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /qwen2\.5:14b/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('guardrail-banner')).toHaveTextContent(/vision/i);
+    });
+  });
+
+  it('buckets Previous 7 Days strictly within 7 days and puts >7 day threads in Older', async () => {
+    const now = Date.now();
+    const threeDaysAgo = new Date(now - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const tenDaysAgo = new Date(now - 10 * 24 * 60 * 60 * 1000).toISOString();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/api/auth/me')) {
+          return jsonResponse({ owner_type: 'public', owner_id: 'vis_buckets', quota: null });
+        }
+        if (url.includes('/api/models')) {
+          return jsonResponse(DEFAULT_MODELS_PAYLOAD);
+        }
+        if (url.includes('/api/threads')) {
+          return jsonResponse({
+            threads: [
+              {
+                id: 'thread_recent',
+                title: 'Recent 3d chat',
+                is_title_custom: false,
+                agent_id: 'general',
+                owner_type: 'public',
+                owner_id: 'vis_buckets',
+                is_pinned: false,
+                created_at: threeDaysAgo,
+                updated_at: threeDaysAgo,
+                turns: [],
+              },
+              {
+                id: 'thread_old',
+                title: 'Older 10d chat',
+                is_title_custom: false,
+                agent_id: 'general',
+                owner_type: 'public',
+                owner_id: 'vis_buckets',
+                is_pinned: false,
+                created_at: tenDaysAgo,
+                updated_at: tenDaysAgo,
+                turns: [],
+              },
+            ],
+          });
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    render(<HubShell />);
+    await waitFor(() => expect(screen.getByText('Recent 3d chat')).toBeInTheDocument());
+
+    const prevSection = screen.getByLabelText('Previous 7 Days threads');
+    const olderSection = screen.getByLabelText('Older threads');
+    expect(prevSection).toHaveTextContent('Recent 3d chat');
+    expect(prevSection).not.toHaveTextContent('Older 10d chat');
+    expect(olderSection).toHaveTextContent('Older 10d chat');
+  });
 });
