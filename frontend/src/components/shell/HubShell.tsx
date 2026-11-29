@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
   Code2,
   FileText,
+  Lock,
   Menu,
   Moon,
   PanelRightClose,
@@ -15,8 +16,17 @@ import {
   X,
 } from 'lucide-react';
 import { fetchAuthMe } from '../../api/auth';
+import { deleteThread, fetchThreads, updateThread } from '../../api/threads';
+import { getAgentMeta, SPECIALIZED_AGENTS } from '../../config/agents';
 import { getHubTheme } from '../../styles/themes';
-import type { RightPanelTab, ThemeMode, VisitorIdentity } from '../../types/domain';
+import type {
+  AgentId,
+  RightPanelTab,
+  ThemeMode,
+  ThreadRecord,
+  VisitorIdentity,
+} from '../../types/domain';
+import { SidebarThreadList } from '../sidebar/SidebarThreadList';
 
 const THEME_STORAGE_KEY = 'hub_theme_mode';
 
@@ -32,12 +42,22 @@ export function HubShell() {
   const [themeMode, setThemeMode] = useState<ThemeMode>(readInitialTheme);
   const [identity, setIdentity] = useState<VisitorIdentity | null>(null);
   const [identityError, setIdentityError] = useState<string | null>(null);
+  const [threads, setThreads] = useState<ThreadRecord[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [activeAgentId, setActiveAgentId] = useState<AgentId>('general');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [threadActionError, setThreadActionError] = useState<string | null>(null);
+  const [isAgentMenuOpen, setIsAgentMenuOpen] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isRightPanelOpen, setIsRightPanelOpen] = useState(false);
   const [activePanelTab, setActivePanelTab] = useState<RightPanelTab>('sheets');
   const [draftPrompt, setDraftPrompt] = useState('');
+  const searchMountedRef = useRef(false);
 
   const theme = getHubTheme(themeMode);
+  const activeThread = threads.find((thread) => thread.id === activeThreadId) ?? null;
+  const isAgentLocked = Boolean(activeThread && activeThread.messages.length > 0);
+  const currentAgent = getAgentMeta(activeThread ? activeThread.agentId : activeAgentId);
 
   useEffect(() => {
     window.localStorage.setItem(THEME_STORAGE_KEY, themeMode);
@@ -58,13 +78,134 @@ export function HubShell() {
           setIdentityError(err instanceof Error ? err.message : 'Unable to load visitor identity');
         }
       });
+
+    fetchThreads()
+      .then((items) => {
+        if (!cancelled) {
+          setThreads(items);
+        }
+      })
+      .catch(() => {
+        // Non-blocking on initial shell mount if thread endpoint is unavailable
+      });
+
     return () => {
       cancelled = true;
     };
   }, []);
 
+  useEffect(() => {
+    if (!searchMountedRef.current) {
+      searchMountedRef.current = true;
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      fetchThreads(searchQuery)
+        .then((items) => {
+          if (!cancelled) {
+            setThreads(items);
+            setThreadActionError(null);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setThreadActionError(err instanceof Error ? err.message : 'Unable to search threads');
+          }
+        });
+    }, 150);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery]);
+
   const toggleTheme = () => {
     setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  };
+
+  const handleSelectThread = (threadId: string) => {
+    const selected = threads.find((thread) => thread.id === threadId);
+    setActiveThreadId(threadId);
+    if (selected) {
+      setActiveAgentId(selected.agentId);
+    }
+    setIsSidebarOpen(false);
+  };
+
+  const handleNewChat = () => {
+    setActiveThreadId(null);
+    setActiveAgentId('general');
+    setIsAgentMenuOpen(false);
+    setIsSidebarOpen(false);
+  };
+
+  const handleSelectAgent = (agentId: AgentId) => {
+    setIsAgentMenuOpen(false);
+    if (isAgentLocked && activeThread && agentId !== activeThread.agentId) {
+      // Immutable agent binding: switching agents on a started thread opens a new thread
+      setActiveThreadId(null);
+      setActiveAgentId(agentId);
+      return;
+    }
+    setActiveAgentId(agentId);
+  };
+
+  const handleTogglePin = async (threadId: string) => {
+    const target = threads.find((thread) => thread.id === threadId);
+    if (!target) return;
+    const nextPinned = !target.isPinned;
+    const previous = threads;
+
+    setThreadActionError(null);
+    setThreads((prev) =>
+      prev.map((thread) => (thread.id === threadId ? { ...thread, isPinned: nextPinned } : thread)),
+    );
+
+    try {
+      const updated = await updateThread(threadId, { is_pinned: nextPinned });
+      setThreads((prev) => prev.map((thread) => (thread.id === threadId ? updated : thread)));
+    } catch (err) {
+      setThreads(previous);
+      setThreadActionError(err instanceof Error ? err.message : 'Failed to update pin status');
+    }
+  };
+
+  const handleRenameThread = async (threadId: string, newTitle: string) => {
+    const previous = threads;
+    setThreadActionError(null);
+    setThreads((prev) =>
+      prev.map((thread) =>
+        thread.id === threadId ? { ...thread, title: newTitle, isTitleCustom: true } : thread,
+      ),
+    );
+
+    try {
+      const updated = await updateThread(threadId, { title: newTitle });
+      setThreads((prev) => prev.map((thread) => (thread.id === threadId ? updated : thread)));
+    } catch (err) {
+      setThreads(previous);
+      setThreadActionError(err instanceof Error ? err.message : 'Failed to rename thread');
+    }
+  };
+
+  const handleDeleteThread = async (threadId: string) => {
+    const previous = threads;
+    const previousActiveId = activeThreadId;
+    setThreadActionError(null);
+    setThreads((prev) => prev.filter((thread) => thread.id !== threadId));
+    if (activeThreadId === threadId) {
+      setActiveThreadId(null);
+    }
+
+    try {
+      await deleteThread(threadId);
+    } catch (err) {
+      setThreads(previous);
+      setActiveThreadId(previousActiveId);
+      setThreadActionError(err instanceof Error ? err.message : 'Failed to delete thread');
+    }
   };
 
   const quota = identity?.quota;
@@ -114,6 +255,7 @@ export function HubShell() {
         <div className="p-3">
           <button
             type="button"
+            onClick={handleNewChat}
             className={`flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-medium transition ${theme.pillIdle}`}
           >
             <Plus className="h-4 w-4" />
@@ -121,14 +263,18 @@ export function HubShell() {
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-3 py-2">
-          <p className={`px-2 text-xs font-medium uppercase tracking-wider ${theme.mutedText}`}>
-            History
-          </p>
-          <p className={`mt-3 px-2 text-xs ${theme.mutedText}`}>
-            No threads yet. Start a conversation to create your first thread.
-          </p>
-        </div>
+        <SidebarThreadList
+          theme={theme}
+          threads={threads}
+          activeThreadId={activeThreadId}
+          authMode={identity?.ownerType ?? 'public'}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          onSelectThread={handleSelectThread}
+          onTogglePin={handleTogglePin}
+          onRenameThread={handleRenameThread}
+          onDeleteThread={handleDeleteThread}
+        />
 
         {/* Bottom Visitor Identity / Guest Sandbox Quota Card */}
         <div className={`border-t p-3 ${theme.divider}`}>
@@ -235,23 +381,100 @@ export function HubShell() {
 
         {/* Message Stream Area */}
         <div className="flex-1 overflow-y-auto px-4 py-8">
-          <div className="mx-auto flex h-full max-w-3xl flex-col items-center justify-center text-center">
+          {threadActionError && (
             <div
-              className={`mb-4 flex h-12 w-12 items-center justify-center rounded-2xl text-base font-bold ${theme.brandBadge}`}
+              role="alert"
+              className="mx-auto mb-4 flex max-w-3xl items-center justify-between rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
             >
-              9A
+              <span>{threadActionError}</span>
+              <button
+                type="button"
+                aria-label="Dismiss error"
+                onClick={() => setThreadActionError(null)}
+                className="ml-2 rounded p-0.5 hover:bg-white/10"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
-            <h1 className={`text-2xl ${theme.headingFont}`}>9-Agent AI Hub</h1>
-            <p className={`mt-2 max-w-md text-sm ${theme.mutedText}`}>
-              Switch seamlessly between Cloud and Local models with persistent per-user thread
-              history.
-            </p>
-          </div>
+          )}
+
+          {activeThread && activeThread.messages.length > 0 ? (
+            <div className="mx-auto flex max-w-3xl flex-col gap-4">
+              {activeThread.messages.map((message) => (
+                <div
+                  key={message.id}
+                  className={`flex ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                >
+                  <div
+                    className={`max-w-[85%] text-sm leading-relaxed ${
+                      message.role === 'user' ? theme.userBubble : theme.botBubble
+                    }`}
+                  >
+                    {message.content}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="mx-auto flex h-full max-w-3xl flex-col items-center justify-center text-center">
+              <div
+                className={`mb-4 flex h-12 w-12 items-center justify-center rounded-2xl text-base font-bold ${theme.brandBadge}`}
+              >
+                9A
+              </div>
+              <h1 className={`text-2xl ${theme.headingFont}`}>9-Agent AI Hub</h1>
+              <p className={`mt-2 max-w-md text-sm ${theme.mutedText}`}>
+                Switch seamlessly between Cloud and Local models with persistent per-user thread
+                history.
+              </p>
+            </div>
+          )}
         </div>
 
         {/* Composer */}
         <div className="shrink-0 px-4 pb-5 pt-2">
-          <div className={`mx-auto max-w-3xl p-3 ${theme.composerWrap}`}>
+          <div className={`relative mx-auto max-w-3xl p-3 ${theme.composerWrap}`}>
+            {isAgentMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Specialized Agent selector"
+                className={`absolute bottom-full left-0 z-30 mb-2 w-72 rounded-2xl border p-2 shadow-2xl ${theme.popoverBg}`}
+              >
+                <p className={`px-2 py-1 text-[10px] font-semibold uppercase tracking-wider ${theme.mutedText}`}>
+                  {isAgentLocked
+                    ? 'Switching agent starts a new thread'
+                    : 'Select Specialized Agent'}
+                </p>
+                <div className="mt-1 space-y-0.5">
+                  {SPECIALIZED_AGENTS.map((agent) => {
+                    const Icon = agent.icon;
+                    const selected = currentAgent.id === agent.id;
+                    return (
+                      <button
+                        key={agent.id}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleSelectAgent(agent.id)}
+                        className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition ${
+                          selected ? theme.sidebarActiveItem : theme.sidebarIdleItem
+                        }`}
+                      >
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium">
+                            {agent.number} · {agent.name}
+                          </div>
+                          <div className={`truncate text-[10px] ${theme.mutedText}`}>
+                            {agent.description}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <textarea
               rows={2}
               value={draftPrompt}
@@ -261,9 +484,24 @@ export function HubShell() {
               className={`w-full resize-none bg-transparent px-2 py-1 text-sm outline-none ${theme.inputText}`}
             />
             <div className="mt-2 flex items-center justify-between px-1">
-              <span className={`text-xs ${theme.mutedText}`}>
-                General Assistant · Ready
-              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  aria-label="Choose Specialized Agent"
+                  onClick={() => setIsAgentMenuOpen((prev) => !prev)}
+                  className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition ${theme.pillIdle}`}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span data-testid="active-agent-label">{currentAgent.name}</span>
+                  {isAgentLocked && (
+                    <Lock
+                      aria-label="Agent locked to thread"
+                      data-testid="agent-lock-indicator"
+                      className="h-3 w-3 text-amber-400"
+                    />
+                  )}
+                </button>
+              </div>
               <button
                 type="button"
                 aria-label="Send message"
