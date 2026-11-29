@@ -11,9 +11,15 @@ from rest_framework.views import APIView
 from agents.identity import (
     GUEST_THREADS_LIMIT,
     GUEST_TURNS_LIMIT,
+    OAuthVerificationError,
+    attach_oauth_session_cookie,
     attach_visitor_cookie,
+    authenticate_and_merge_oauth,
     build_auth_me_payload,
+    clear_oauth_session_cookie,
+    clear_visitor_cookie,
     resolve_or_create_visitor,
+    sign_oauth_session,
 )
 from agents.llm_factory import (
     find_suggested_fallback,
@@ -114,6 +120,60 @@ class ModelsRefreshView(APIView):
         payload = get_models_catalog(force_refresh=True)
         response = Response(payload, status=200)
         response['X-Correlation-ID'] = correlation_id
+        return response
+
+
+class AuthOAuthView(APIView):
+    """Verify Supabase Google OAuth JWT, merge guest threads idempotently, and set session cookie."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        token = data.get('access_token') or ''
+        if not token:
+            auth_header = request.headers.get('Authorization', '')
+            if auth_header.startswith('Bearer '):
+                token = auth_header[7:].strip()
+
+        try:
+            oauth_user, merged_count = authenticate_and_merge_oauth(request, token)
+        except OAuthVerificationError as exc:
+            response = Response(
+                {
+                    'code': 'UNAUTHENTICATED',
+                    'message': str(exc),
+                    'id_correlation': correlation_id,
+                    'error_class': 'permanent',
+                },
+                status=401,
+            )
+            response['X-Correlation-ID'] = correlation_id
+            return response
+
+        payload = build_auth_me_payload(oauth_user)
+        payload['merged_threads_count'] = merged_count
+        response = Response(payload, status=200)
+        response['X-Correlation-ID'] = correlation_id
+        attach_oauth_session_cookie(response, sign_oauth_session(str(oauth_user.id)))
+        clear_visitor_cookie(response)
+        return response
+
+
+class AuthLogoutView(APIView):
+    """Clear the active OAuth session (and visitor cookie) and return 204."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        response = Response(status=204)
+        response['X-Correlation-ID'] = correlation_id
+        clear_oauth_session_cookie(response)
+        clear_visitor_cookie(response)
         return response
 
 

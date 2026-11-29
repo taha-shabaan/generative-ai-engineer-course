@@ -635,4 +635,110 @@ describe('HubShell', () => {
     expect(panel).toHaveTextContent('src/parser.py');
     expect(panel).toHaveTextContent('def parse():');
   });
+
+  it('transitions from Guest Sandbox to Google OAuth on callback hash, preserves merged threads, and supports Sign out', async () => {
+    const nowIso = new Date().toISOString();
+    let isSignedIn = false;
+    window.location.hash = '#access_token=supabase-google-jwt-123&token_type=bearer';
+
+    const mergedThread = {
+      id: 'thr_merged_1',
+      title: 'Merged Guest Thread',
+      agent_id: 'general',
+      owner_type: 'oauth',
+      owner_id: 'usr_oauth_1',
+      is_pinned: false,
+      created_at: nowIso,
+      updated_at: nowIso,
+      turns: [],
+    };
+
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url.includes('/api/auth/oauth') && method === 'POST') {
+        isSignedIn = true;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              owner_type: 'oauth',
+              owner_id: 'usr_oauth_1',
+              display_name: 'Taha Shabaan',
+              email: 'taha@example.com',
+              quota: null,
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+
+      if (url.includes('/api/auth/logout') && method === 'POST') {
+        isSignedIn = false;
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+
+      if (url.includes('/api/auth/me')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(
+              isSignedIn
+                ? {
+                    owner_type: 'oauth',
+                    owner_id: 'usr_oauth_1',
+                    display_name: 'Taha Shabaan',
+                    email: 'taha@example.com',
+                    quota: null,
+                  }
+                : {
+                    owner_type: 'public',
+                    owner_id: 'vis_after_logout',
+                    quota: {
+                      turns_used: 0,
+                      turns_limit: 15,
+                      threads_used: 0,
+                      threads_limit: 5,
+                      window_hours: 24,
+                    },
+                  },
+            ),
+            { status: 200 },
+          ),
+        );
+      }
+
+      if (url.includes('/api/threads')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ threads: isSignedIn ? [mergedThread] : [] }), { status: 200 }),
+        );
+      }
+
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<HubShell />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('auth-tier-pill')).toHaveTextContent('Taha Shabaan');
+    });
+    expect(screen.getByText('Merged Guest Thread')).toBeInTheDocument();
+    expect(screen.queryByTestId('quota-turns')).not.toBeInTheDocument();
+    expect(window.location.hash).toBe('');
+
+    const oauthCall = fetchMock.mock.calls.find(([u]) => String(u).includes('/api/auth/oauth'));
+    expect(oauthCall).toBeDefined();
+    expect(JSON.parse(String((oauthCall?.[1] as RequestInit).body))).toEqual({
+      access_token: 'supabase-google-jwt-123',
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Sign out/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('auth-tier-pill')).toHaveTextContent('Guest Sandbox');
+    });
+    expect(screen.getByTestId('quota-turns')).toHaveTextContent('0 / 15 turns · 24h');
+    expect(screen.getByRole('button', { name: /Sign in with Google/i })).toBeInTheDocument();
+    expect(screen.queryByText('Merged Guest Thread')).not.toBeInTheDocument();
+  });
 });

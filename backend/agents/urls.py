@@ -1,7 +1,9 @@
 from django.urls import path
 
 from agents.views import (
+    AuthLogoutView,
     AuthMeView,
+    AuthOAuthView,
     ChatView,
     ModelsCatalogView,
     ModelsRefreshView,
@@ -11,6 +13,8 @@ from agents.views import (
 
 urlpatterns = [
     path('auth/me', AuthMeView.as_view(), name='auth-me'),
+    path('auth/oauth', AuthOAuthView.as_view(), name='auth-oauth'),
+    path('auth/logout', AuthLogoutView.as_view(), name='auth-logout'),
     path('chat', ChatView.as_view(), name='chat'),
     path('models', ModelsCatalogView.as_view(), name='models-catalog'),
     path('models/refresh', ModelsRefreshView.as_view(), name='models-refresh'),
