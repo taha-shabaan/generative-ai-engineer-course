@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 import os
+import sys
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -100,8 +101,10 @@ WSGI_APPLICATION = 'config.wsgi.application'
 
 def _build_postgres_database_config() -> dict[str, object]:
     """Parse PostgreSQL connection settings from ENV_DATABASE_URL (ADR-0002)."""
+    is_test_run = len(sys.argv) > 1 and sys.argv[1] == 'test'
     raw_url = (
-        os.environ.get('ENV_DATABASE_URL')
+        (os.environ.get('ENV_TEST_DATABASE_URL') if is_test_run else None)
+        or os.environ.get('ENV_DATABASE_URL')
         or os.environ.get('DATABASE_URL')
         or os.environ.get('SUPASE_DB_URL')
         or ''
@@ -117,6 +120,7 @@ def _build_postgres_database_config() -> dict[str, object]:
             f'Unsupported database scheme "{parsed.scheme}"; PostgreSQL is required.'
         )
 
+    default_sslmode = 'prefer' if (is_test_run and os.environ.get('ENV_TEST_DATABASE_URL')) else 'require'
     return {
         'ENGINE': 'django.db.backends.postgresql',
         'NAME': unquote(parsed.path.lstrip('/')) or 'postgres',
@@ -126,7 +130,7 @@ def _build_postgres_database_config() -> dict[str, object]:
         'PORT': str(parsed.port or 5432),
         'CONN_MAX_AGE': int(os.environ.get('ENV_DB_CONN_MAX_AGE', '0')),
         'OPTIONS': {
-            'sslmode': os.environ.get('ENV_DB_SSLMODE', 'require'),
+            'sslmode': os.environ.get('ENV_DB_SSLMODE', default_sslmode),
         },
     }
 
