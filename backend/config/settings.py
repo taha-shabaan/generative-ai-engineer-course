@@ -11,10 +11,16 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 import os
+import sys
 from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+from django.core.exceptions import ImproperlyConfigured
+from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR.parent / '.env')
 
 
 # Quick-start development settings - unsuitable for production
@@ -93,11 +99,44 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+def _build_postgres_database_config() -> dict[str, object]:
+    """Parse PostgreSQL connection settings from ENV_DATABASE_URL (ADR-0002)."""
+    is_test_run = len(sys.argv) > 1 and sys.argv[1] == 'test'
+    raw_url = (
+        (os.environ.get('ENV_TEST_DATABASE_URL') if is_test_run else None)
+        or os.environ.get('ENV_DATABASE_URL')
+        or os.environ.get('DATABASE_URL')
+        or os.environ.get('SUPASE_DB_URL')
+        or ''
+    ).strip()
+    if not raw_url:
+        raise ImproperlyConfigured(
+            'ENV_DATABASE_URL is required; SQLite is prohibited by ADR-0002.'
+        )
+
+    parsed = urlparse(raw_url)
+    if parsed.scheme not in ('postgres', 'postgresql'):
+        raise ImproperlyConfigured(
+            f'Unsupported database scheme "{parsed.scheme}"; PostgreSQL is required.'
+        )
+
+    default_sslmode = 'prefer' if (is_test_run and os.environ.get('ENV_TEST_DATABASE_URL')) else 'require'
+    return {
+        'ENGINE': 'django.db.backends.postgresql',
+        'NAME': unquote(parsed.path.lstrip('/')) or 'postgres',
+        'USER': unquote(parsed.username or ''),
+        'PASSWORD': unquote(parsed.password or ''),
+        'HOST': parsed.hostname or 'localhost',
+        'PORT': str(parsed.port or 5432),
+        'CONN_MAX_AGE': int(os.environ.get('ENV_DB_CONN_MAX_AGE', '0')),
+        'OPTIONS': {
+            'sslmode': os.environ.get('ENV_DB_SSLMODE', default_sslmode),
+        },
     }
+
+
+DATABASES = {
+    'default': _build_postgres_database_config(),
 }
 
 

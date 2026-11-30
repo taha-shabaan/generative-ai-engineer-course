@@ -1,13 +1,150 @@
+import json
+import os
+import time
 import uuid
 
+from django.db import transaction
+from django.db.models import F, Q
+from django.http import StreamingHttpResponse
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from agents import multimodal
+
 from agents.identity import (
+    GUEST_THREADS_LIMIT,
+    GUEST_TURNS_LIMIT,
+    OAuthVerificationError,
+    attach_oauth_session_cookie,
     attach_visitor_cookie,
+    authenticate_and_merge_oauth,
     build_auth_me_payload,
+    clear_oauth_session_cookie,
+    clear_visitor_cookie,
     resolve_or_create_visitor,
+    sign_oauth_session,
 )
+from agents.llm_factory import stream_chat_completion
+from agents.model_catalog import get_models_catalog
+from agents.turn_runner import TurnRunner, TurnValidationError
+from agents.models import (
+    HubUser,
+    RagDocument,
+    Thread,
+    Turn,
+    WorkspaceSheet,
+    purge_langgraph_checkpoints,
+)
+
+_DEFAULT_SANDBOX_SHEET_ROWS = [
+    {
+        'id': 1,
+        'service': 'Gemini 2.5 Flash',
+        'category': 'Cloud LLM',
+        'monthly': '$12',
+        'status': 'Active',
+    },
+    {
+        'id': 2,
+        'service': 'Ollama Local (qwen2.5)',
+        'category': 'Local LLM',
+        'monthly': '$0',
+        'status': 'Active',
+    },
+    {
+        'id': 3,
+        'service': 'Pinecone Vector Index',
+        'category': 'RAG Store',
+        'monthly': '$19',
+        'status': 'Review',
+    },
+]
+
+VALID_AGENT_IDS = {choice[0] for choice in Thread.AGENT_CHOICES}
+
+
+def _correlation_id_from(request) -> str:
+    return request.headers.get('X-Correlation-ID') or f'cor_{uuid.uuid4().hex}'
+
+
+def _json_response(
+    payload: dict | None = None,
+    *,
+    status: int = 200,
+    correlation_id: str,
+    signed_cookie: str | None = None,
+) -> Response:
+    response = Response(payload, status=status) if payload is not None else Response(status=status)
+    response['X-Correlation-ID'] = correlation_id
+    attach_visitor_cookie(response, signed_cookie)
+    return response
+
+
+def _error_response(
+    *,
+    code: str,
+    message: str,
+    status: int,
+    correlation_id: str,
+    signed_cookie: str | None,
+    error_class: str = 'permanent',
+    suggested_fallback_model_id: str | None = None,
+) -> Response:
+    payload: dict = {
+        'code': code,
+        'message': message,
+        'id_correlation': correlation_id,
+        'error_class': error_class,
+    }
+    if suggested_fallback_model_id:
+        payload['suggested_fallback_model_id'] = suggested_fallback_model_id
+    return _json_response(
+        payload,
+        status=status,
+        correlation_id=correlation_id,
+        signed_cookie=signed_cookie,
+    )
+
+
+def _serialize_turn(turn: Turn) -> dict:
+    payload = {
+        'id': str(turn.id),
+        'role': turn.role,
+        'content': turn.content,
+        'created_at': turn.created_at.isoformat(),
+    }
+    if turn.model_profile_id:
+        payload['model_id'] = turn.model_profile_id
+    if turn.model_name:
+        payload['model_name'] = turn.model_name
+    if turn.model_tier:
+        payload['model_tier'] = turn.model_tier
+    if turn.latency_ms is not None:
+        payload['latency_ms'] = turn.latency_ms
+    if turn.artifacts:
+        payload['artifacts'] = turn.artifacts
+    return payload
+
+
+def _serialize_thread(thread: Thread, include_turns: bool = True) -> dict:
+    owner = thread.owner
+    is_public = owner.owner_type == HubUser.OWNER_PUBLIC
+    owner_id = owner.visitor_id if is_public and owner.visitor_id else str(owner.id)
+    payload = {
+        'id': str(thread.thread_id),
+        'title': thread.title,
+        'is_title_custom': thread.is_title_custom,
+        'agent_id': thread.agent_id,
+        'owner_type': owner.owner_type,
+        'owner_id': owner_id,
+        'is_pinned': thread.is_pinned,
+        'created_at': thread.created_at.isoformat(),
+        'updated_at': thread.updated_at.isoformat(),
+    }
+    if include_turns:
+        payload['turns'] = [_serialize_turn(turn) for turn in thread.turns.all()]
+    return payload
 
 
 class AuthMeView(APIView):
@@ -17,10 +154,658 @@ class AuthMeView(APIView):
     permission_classes = []
 
     def get(self, request):
-        correlation_id = request.headers.get('X-Correlation-ID') or f'cor_{uuid.uuid4().hex}'
+        correlation_id = _correlation_id_from(request)
         hub_user, signed_cookie = resolve_or_create_visitor(request)
         payload = build_auth_me_payload(hub_user)
         response = Response(payload, status=200)
         response['X-Correlation-ID'] = correlation_id
         attach_visitor_cookie(response, signed_cookie)
         return response
+
+
+class ModelsCatalogView(APIView):
+    """Return Cloud and Local Model Profiles with 30s-cached local runtime probing."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def get(self, request):
+        correlation_id = _correlation_id_from(request)
+        refresh_param = str(request.query_params.get('refresh', '')).strip().lower()
+        force_refresh = refresh_param in {'1', 'true', 'yes'}
+        payload = get_models_catalog(force_refresh=force_refresh)
+        response = Response(payload, status=200)
+        response['X-Correlation-ID'] = correlation_id
+        return response
+
+
+class ModelsRefreshView(APIView):
+    """Force-refresh Local Model Profiles by bypassing the 30s cache."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        payload = get_models_catalog(force_refresh=True)
+        response = Response(payload, status=200)
+        response['X-Correlation-ID'] = correlation_id
+        return response
+
+
+class AuthOAuthView(APIView):
+    """Verify Supabase Google OAuth JWT, merge guest threads idempotently, and set session cookie."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        token = data.get('access_token') or ''
+        if not token:
+            auth_header = request.headers.get('Authorization', '')
+            if auth_header.startswith('Bearer '):
+                token = auth_header[7:].strip()
+
+        try:
+            oauth_user, merged_count = authenticate_and_merge_oauth(request, token)
+        except OAuthVerificationError as exc:
+            response = Response(
+                {
+                    'code': 'UNAUTHENTICATED',
+                    'message': str(exc),
+                    'id_correlation': correlation_id,
+                    'error_class': 'permanent',
+                },
+                status=401,
+            )
+            response['X-Correlation-ID'] = correlation_id
+            return response
+
+        payload = build_auth_me_payload(oauth_user)
+        payload['merged_threads_count'] = merged_count
+        response = Response(payload, status=200)
+        response['X-Correlation-ID'] = correlation_id
+        attach_oauth_session_cookie(response, sign_oauth_session(str(oauth_user.id)))
+        clear_visitor_cookie(response)
+        return response
+
+
+class AuthLogoutView(APIView):
+    """Clear the active OAuth session (and visitor cookie) and return 204."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        response = Response(status=204)
+        response['X-Correlation-ID'] = correlation_id
+        clear_oauth_session_cookie(response)
+        clear_visitor_cookie(response)
+        return response
+
+
+class ThreadListCreateView(APIView):
+    """List caller-scoped threads (with ?q= ILIKE search) or create a new Thread."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def get(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        queryset = Thread.objects.filter(owner=hub_user).select_related('owner').prefetch_related('turns')
+
+        agent_id = request.query_params.get('agent_id', '').strip()
+        if agent_id:
+            queryset = queryset.filter(agent_id=agent_id)
+
+        query = request.query_params.get('q', '').strip()
+        if query:
+            queryset = queryset.filter(
+                Q(title__icontains=query) | Q(turns__content__icontains=query)
+            ).distinct()
+
+        threads = [_serialize_thread(thread) for thread in queryset.order_by('-is_pinned', '-updated_at')]
+        return _json_response(
+            {'threads': threads},
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+
+        if (
+            hub_user.owner_type == HubUser.OWNER_PUBLIC
+            and hub_user.threads.count() >= GUEST_THREADS_LIMIT
+        ):
+            return _error_response(
+                code='RATE_LIMITED',
+                message=f'Guest Sandbox is limited to {GUEST_THREADS_LIMIT} active threads. Sign in with Google to continue.',
+                status=429,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        data = request.data if isinstance(request.data, dict) else {}
+        agent_id = data.get('agent_id', Thread.AGENT_GENERAL)
+        if agent_id not in VALID_AGENT_IDS:
+            return _error_response(
+                code='INVALID_AGENT_ID',
+                message=f'Unsupported agent_id: {agent_id}',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        raw_title = data.get('title')
+        title = str(raw_title).strip() if raw_title is not None and str(raw_title).strip() else 'New chat'
+        is_title_custom = bool(raw_title is not None and str(raw_title).strip() and title != 'New chat')
+
+        thread = Thread.objects.create(
+            owner=hub_user,
+            agent_id=agent_id,
+            title=title[:255],
+            is_title_custom=is_title_custom,
+        )
+        return _json_response(
+            _serialize_thread(thread),
+            status=201,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+
+class ThreadDetailView(APIView):
+    """Retrieve, update (pin/rename), or transactionally delete a Thread and its checkpoints."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def _get_owned_thread(self, hub_user: HubUser, thread_id):
+        return (
+            Thread.objects.filter(thread_id=thread_id, owner=hub_user)
+            .select_related('owner')
+            .prefetch_related('turns')
+            .first()
+        )
+
+    def get(self, request, thread_id):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        thread = self._get_owned_thread(hub_user, thread_id)
+        if thread is None:
+            return _error_response(
+                code='THREAD_NOT_FOUND',
+                message='Thread not found.',
+                status=404,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        return _json_response(
+            _serialize_thread(thread),
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+    def patch(self, request, thread_id):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        thread = self._get_owned_thread(hub_user, thread_id)
+        if thread is None:
+            return _error_response(
+                code='THREAD_NOT_FOUND',
+                message='Thread not found.',
+                status=404,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        data = request.data if isinstance(request.data, dict) else {}
+        if 'agent_id' in data and data['agent_id'] != thread.agent_id:
+            return _error_response(
+                code='IMMUTABLE_AGENT_BINDING',
+                message='A Thread cannot change its Specialized Agent after creation.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        update_fields = ['updated_at']
+        if 'title' in data:
+            new_title = str(data['title']).strip()
+            if not new_title:
+                return _error_response(
+                    code='INVALID_TITLE',
+                    message='Thread title cannot be empty.',
+                    status=400,
+                    correlation_id=correlation_id,
+                    signed_cookie=signed_cookie,
+                )
+            thread.title = new_title[:255]
+            thread.is_title_custom = True
+            update_fields.extend(['title', 'is_title_custom'])
+
+        if 'is_pinned' in data:
+            thread.is_pinned = bool(data['is_pinned'])
+            update_fields.append('is_pinned')
+
+        thread.save(update_fields=update_fields)
+        return _json_response(
+            _serialize_thread(thread),
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+    def delete(self, request, thread_id):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        thread = self._get_owned_thread(hub_user, thread_id)
+        if thread is None:
+            return _error_response(
+                code='THREAD_NOT_FOUND',
+                message='Thread not found.',
+                status=404,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        tid = str(thread.thread_id)
+        with transaction.atomic():
+            thread.delete()
+            purge_langgraph_checkpoints([tid])
+
+        return _json_response(
+            status=204,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+
+def _sse_frame(event_payload: dict) -> str:
+    return f'data: {json.dumps(event_payload)}\n\n'
+
+
+class ChatView(APIView):
+    """Synchronous pre-flight validation + ASGI SSE streaming chat endpoint."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        data = request.data if isinstance(request.data, dict) else {}
+
+        message = str(data.get('message', '')).strip()
+        if not message:
+            return _error_response(
+                code='INVALID_MESSAGE',
+                message='Message cannot be empty.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        agent_id = data.get('agent_id', Thread.AGENT_GENERAL)
+        if agent_id not in VALID_AGENT_IDS:
+            return _error_response(
+                code='INVALID_AGENT_ID',
+                message=f'Unsupported agent_id: {agent_id}',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        runner = TurnRunner(
+            catalog_provider=get_models_catalog,
+            completion_streamer=stream_chat_completion,
+        )
+        try:
+            prepared = runner.prepare_turn(
+                hub_user=hub_user,
+                payload={**data, 'agent_id': agent_id, 'message': message},
+            )
+        except TurnValidationError as exc:
+            return _error_response(
+                code=exc.code,
+                message=exc.message,
+                status=exc.status,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+                error_class=exc.error_class,
+                suggested_fallback_model_id=exc.suggested_fallback_model_id,
+            )
+
+        def event_stream():
+            for event in runner.stream_turn(prepared, correlation_id=correlation_id):
+                yield _sse_frame(event)
+            yield 'data: [DONE]\n\n'
+
+        response = StreamingHttpResponse(event_stream(), content_type='text/event-stream')
+        response['Cache-Control'] = 'no-cache'
+        response['X-Accel-Buffering'] = 'no'
+        response['X-Correlation-ID'] = correlation_id
+        attach_visitor_cookie(response, signed_cookie)
+        return response
+
+
+_ALLOWED_IMAGE_MIME_TYPES = {'image/jpeg', 'image/png', 'image/webp', 'image/gif'}
+_MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
+class UploadView(APIView):
+    """Handle multipart image uploads for Food Vision (04) and attachments."""
+
+    parser_classes = [MultiPartParser]
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        _, signed_cookie = resolve_or_create_visitor(request)
+
+        uploaded = request.FILES.get('file')
+        if uploaded is None:
+            return _error_response(
+                code='INVALID_UPLOAD',
+                message="Multipart field 'file' is required.",
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        mime_type = (uploaded.content_type or '').split(';')[0].strip().lower()
+        if mime_type not in _ALLOWED_IMAGE_MIME_TYPES:
+            return _error_response(
+                code='INVALID_UPLOAD',
+                message='Only JPEG, PNG, WebP, or GIF image uploads are supported.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        raw_bytes = uploaded.read()
+        if not raw_bytes or len(raw_bytes) > _MAX_IMAGE_UPLOAD_BYTES:
+            return _error_response(
+                code='INVALID_UPLOAD',
+                message='Uploaded image must be non-empty and under 10 MB.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        dto = multimodal.store_uploaded_image(
+            filename=uploaded.name or 'upload.png',
+            mime_type=mime_type,
+            raw_bytes=raw_bytes,
+        )
+        response = Response(dto, status=201)
+        response['X-Correlation-ID'] = correlation_id
+        attach_visitor_cookie(response, signed_cookie)
+        return response
+
+
+_MAX_AUDIO_UPLOAD_BYTES = 25 * 1024 * 1024
+
+
+class VoiceTranscribeView(APIView):
+    """Transcribe browser-captured audio via Groq/OpenAI Whisper (Agent 06)."""
+
+    parser_classes = [MultiPartParser]
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        _, signed_cookie = resolve_or_create_visitor(request)
+
+        audio_file = request.FILES.get('audio')
+        if audio_file is None:
+            return _error_response(
+                code='INVALID_AUDIO',
+                message="Multipart field 'audio' is required.",
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        raw_bytes = audio_file.read()
+        if not raw_bytes or len(raw_bytes) > _MAX_AUDIO_UPLOAD_BYTES:
+            return _error_response(
+                code='INVALID_AUDIO',
+                message='Audio recording must be non-empty and under 25 MB.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        mime_type = (audio_file.content_type or 'audio/webm').split(';')[0].strip().lower()
+        try:
+            result = multimodal.transcribe_audio(
+                audio_bytes=raw_bytes,
+                filename=audio_file.name or 'voice-input.webm',
+                mime_type=mime_type,
+            )
+        except multimodal.SttUnavailableError as exc:
+            return _error_response(
+                code='STT_UNAVAILABLE',
+                message=str(exc),
+                status=503,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+                error_class='degraded',
+            )
+        except Exception as exc:
+            return _error_response(
+                code='STT_PROVIDER_ERROR',
+                message=str(exc) or 'Speech-to-text transcription failed.',
+                status=502,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+                error_class='transient',
+            )
+
+        response = Response(result, status=200)
+        response['X-Correlation-ID'] = correlation_id
+        attach_visitor_cookie(response, signed_cookie)
+        return response
+
+
+def _sanitize_sheet_rows(raw_rows: object) -> list[dict] | None:
+    if not isinstance(raw_rows, list):
+        return None
+    cleaned: list[dict] = []
+    for idx, item in enumerate(raw_rows, start=1):
+        if not isinstance(item, dict):
+            return None
+        row_id = item.get('id', idx)
+        if not isinstance(row_id, int):
+            row_id = idx
+        status = item.get('status', 'Active')
+        if status not in ('Active', 'Review'):
+            status = 'Active'
+        cleaned.append(
+            {
+                'id': row_id,
+                'service': str(item.get('service', '')).strip(),
+                'category': str(item.get('category', 'General')).strip() or 'General',
+                'monthly': str(item.get('monthly', '$0')).strip() or '$0',
+                'status': status,
+            }
+        )
+    return cleaned
+
+
+class SheetsWorkspaceView(APIView):
+    """Read or update per-user editable Sheet rows (OAuth Drive or Demo Sandbox)."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def _serialize(self, sheet: WorkspaceSheet, hub_user: HubUser) -> dict:
+        mode = 'oauth' if hub_user.owner_type == HubUser.OWNER_OAUTH else 'sandbox'
+        return {
+            'sheet_name': sheet.sheet_name,
+            'mode': mode,
+            'rows': sheet.rows,
+            'updated_at': sheet.updated_at.isoformat(),
+        }
+
+    def get(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        sheet, created = WorkspaceSheet.objects.get_or_create(
+            owner=hub_user,
+            defaults={
+                'sheet_name': 'Q4_AI_Hub_Tracker',
+                'rows': list(_DEFAULT_SANDBOX_SHEET_ROWS),
+            },
+        )
+        if not created and not sheet.rows:
+            sheet.rows = list(_DEFAULT_SANDBOX_SHEET_ROWS)
+            sheet.save(update_fields=['rows', 'updated_at'])
+
+        return _json_response(
+            self._serialize(sheet, hub_user),
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+    def put(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        cleaned_rows = _sanitize_sheet_rows(data.get('rows'))
+        if cleaned_rows is None:
+            return _error_response(
+                code='INVALID_SHEET_ROWS',
+                message='rows must be a list of sheet row objects.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        sheet_name = str(data.get('sheet_name') or 'Q4_AI_Hub_Tracker').strip()[:150] or 'Q4_AI_Hub_Tracker'
+        sheet, _ = WorkspaceSheet.objects.update_or_create(
+            owner=hub_user,
+            defaults={
+                'sheet_name': sheet_name,
+                'rows': cleaned_rows,
+            },
+        )
+        return _json_response(
+            self._serialize(sheet, hub_user),
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+
+def _format_file_size(num_bytes: int) -> str:
+    if num_bytes >= 1024 * 1024:
+        return f'{num_bytes / (1024 * 1024):.1f} MB'
+    return f'{max(1, round(num_bytes / 1024))} KB'
+
+
+def _chunk_text(text: str, chunk_size: int = 800) -> list[str]:
+    cleaned = ' '.join(text.split())
+    if not cleaned:
+        return []
+    return [cleaned[i : i + chunk_size] for i in range(0, len(cleaned), chunk_size)]
+
+
+def _extract_pdf_pages_and_chunks(uploaded_file) -> tuple[int, list[str]]:
+    """Return (pages, text_chunks) for an uploaded PDF using pypdf or UTF-8 fallback."""
+    raw_bytes = uploaded_file.read()
+    uploaded_file.seek(0)
+    extracted_text = ''
+    pages = 1
+    try:
+        import io
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(raw_bytes))
+        pages = max(1, len(reader.pages))
+        extracted_text = '\n'.join(page.extract_text() or '' for page in reader.pages).strip()
+    except Exception:
+        pages = max(1, raw_bytes.count(b'/Type /Page'))
+
+    if not extracted_text:
+        decoded = raw_bytes.decode('utf-8', errors='ignore')
+        lines = [
+            line.strip()
+            for line in decoded.splitlines()
+            if line.strip() and not line.strip().startswith(('%PDF', '%%EOF'))
+        ]
+        extracted_text = '\n'.join(lines)
+
+    return pages, _chunk_text(extracted_text)
+
+
+class RagUploadView(APIView):
+    """Upload and index a PDF document for Agent 07 RAG grounding."""
+
+    authentication_classes = []
+    permission_classes = []
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        uploaded_file = request.FILES.get('file')
+        if uploaded_file is None:
+            return _error_response(
+                code='MISSING_FILE',
+                message='A PDF file is required in form field "file".',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        filename = str(getattr(uploaded_file, 'name', '') or 'document.pdf')
+        content_type = str(getattr(uploaded_file, 'content_type', '') or '')
+        if not (filename.lower().endswith('.pdf') or content_type == 'application/pdf'):
+            return _error_response(
+                code='UNSUPPORTED_FILE_TYPE',
+                message='Only PDF files are supported for RAG indexing.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        pages, text_chunks = _extract_pdf_pages_and_chunks(uploaded_file)
+        chunks_count = max(1, len(text_chunks))
+        size_label = _format_file_size(int(getattr(uploaded_file, 'size', 0) or 0))
+        default_store = os.environ.get('ENV_VECTOR_STORE_PROVIDER', 'pgvector').strip() or 'pgvector'
+        vector_store = str(request.data.get('vector_store') or default_store).strip() or default_store
+
+        doc = RagDocument.objects.create(
+            owner=hub_user,
+            name=filename[:255],
+            pages=pages,
+            chunks=chunks_count,
+            size=size_label,
+            status=RagDocument.STATUS_READY,
+            vector_store=vector_store[:32],
+            content_chunks=text_chunks,
+        )
+
+        return _json_response(
+            {
+                'id': str(doc.id),
+                'name': doc.name,
+                'pages': doc.pages,
+                'chunks': doc.chunks,
+                'size': doc.size,
+                'status': doc.status,
+            },
+            status=201,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
