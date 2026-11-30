@@ -5,9 +5,11 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from django.db.models import F
-
-from agents.identity import GUEST_THREADS_LIMIT, GUEST_TURNS_LIMIT
+from agents.identity import (
+    GuestQuotaExceededError,
+    assert_can_start_turn,
+    consume_turn_quota,
+)
 from agents.llm_factory import stream_chat_completion
 from agents.model_catalog import (
     find_suggested_fallback,
@@ -129,21 +131,15 @@ class TurnRunner:
                     status=400,
                 )
 
-        if hub_user.owner_type == HubUser.OWNER_PUBLIC:
-            if hub_user.turns_used_24h >= GUEST_TURNS_LIMIT:
-                raise TurnValidationError(
-                    code='RATE_LIMITED',
-                    message=f'Guest Sandbox is limited to {GUEST_TURNS_LIMIT} turns per 24 hours. Sign in with Google to continue.',
-                    status=429,
-                    error_class='transient',
-                )
-            if thread is None and hub_user.threads.count() >= GUEST_THREADS_LIMIT:
-                raise TurnValidationError(
-                    code='RATE_LIMITED',
-                    message=f'Guest Sandbox is limited to {GUEST_THREADS_LIMIT} active threads. Sign in with Google to continue.',
-                    status=429,
-                    error_class='transient',
-                )
+        try:
+            assert_can_start_turn(hub_user, is_new_thread=(thread is None))
+        except GuestQuotaExceededError as exc:
+            raise TurnValidationError(
+                code='RATE_LIMITED',
+                message=str(exc),
+                status=429,
+                error_class='transient',
+            ) from exc
 
         raw_attachment_ids = payload.get('attachment_ids')
         attachment_ids = (
@@ -191,10 +187,7 @@ class TurnRunner:
             toggles=toggles,
         )
 
-        if hub_user.owner_type == HubUser.OWNER_PUBLIC:
-            HubUser.objects.filter(pk=hub_user.pk).update(
-                turns_used_24h=F('turns_used_24h') + 1,
-            )
+        consume_turn_quota(hub_user)
 
         return PreparedTurn(
             thread=thread,

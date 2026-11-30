@@ -7,11 +7,12 @@ import time
 import urllib.request
 import uuid
 from datetime import timedelta
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from django.conf import settings
 from django.core.signing import BadSignature, Signer
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from agents.models import HubUser, Thread
@@ -31,6 +32,13 @@ GUEST_WINDOW_HOURS = 24
 
 class OAuthVerificationError(Exception):
     """Raised when a Supabase Google OAuth JWT cannot be verified."""
+
+
+class GuestQuotaExceededError(Exception):
+    """Raised when a Guest Sandbox user exceeds thread or turn limits."""
+
+
+JwksFetcher = Callable[[str], dict]
 
 
 def _get_signer(salt: str = VISITOR_SIGNER_SALT) -> Signer:
@@ -80,19 +88,27 @@ def _get_supabase_jwt_secret() -> str:
     )
 
 
-def _verify_asymmetric_jwt(signing_input: bytes, signature: bytes, header: dict) -> bool:
+def _verify_asymmetric_jwt(
+    signing_input: bytes,
+    signature: bytes,
+    header: dict,
+    jwks_fetcher: Optional[JwksFetcher] = None,
+) -> bool:
     supabase_url = (
         getattr(settings, 'SUPABASE_URL', '')
         or os.environ.get('ENV_SUPABASE_URL', '')
         or os.environ.get('SUPABASE_URL', '')
     ).rstrip('/')
-    if not supabase_url:
+    if not supabase_url and jwks_fetcher is None:
         return False
 
-    jwks_url = f'{supabase_url}/auth/v1/.well-known/jwks.json'
+    jwks_url = f'{supabase_url}/auth/v1/.well-known/jwks.json' if supabase_url else ''
     try:
-        with urllib.request.urlopen(jwks_url, timeout=3.0) as resp:
-            jwks = json.loads(resp.read().decode('utf-8'))
+        if jwks_fetcher is not None:
+            jwks = jwks_fetcher(jwks_url)
+        else:
+            with urllib.request.urlopen(jwks_url, timeout=3.0) as resp:
+                jwks = json.loads(resp.read().decode('utf-8'))
     except Exception:
         return False
 
@@ -133,7 +149,10 @@ def _verify_asymmetric_jwt(signing_input: bytes, signature: bytes, header: dict)
     return False
 
 
-def verify_supabase_jwt(token: str) -> dict:
+def verify_supabase_jwt(
+    token: str,
+    jwks_fetcher: Optional[JwksFetcher] = None,
+) -> dict:
     """Verify a Supabase Auth JWT and return its decoded claims."""
     if not token or not isinstance(token, str):
         raise OAuthVerificationError('Missing OAuth access token.')
@@ -161,7 +180,7 @@ def verify_supabase_jwt(token: str) -> dict:
         if not hmac.compare_digest(signature, expected):
             raise OAuthVerificationError('Invalid JWT signature.')
     elif alg in ('RS256', 'ES256'):
-        if not _verify_asymmetric_jwt(signing_input, signature, header):
+        if not _verify_asymmetric_jwt(signing_input, signature, header, jwks_fetcher=jwks_fetcher):
             raise OAuthVerificationError('Invalid JWT signature.')
     else:
         raise OAuthVerificationError(f'Unsupported JWT algorithm: {alg}')
@@ -247,6 +266,38 @@ def _refresh_guest_window_if_expired(hub_user: HubUser) -> None:
         hub_user.turns_used_24h = 0
         hub_user.turns_window_started_at = now
         hub_user.save(update_fields=['turns_used_24h', 'turns_window_started_at', 'last_active_at'])
+
+
+def assert_can_create_thread(hub_user: HubUser) -> None:
+    """Enforce Guest Sandbox active-thread limit; no-op for OAuth users."""
+    if hub_user.owner_type != HubUser.OWNER_PUBLIC:
+        return
+    if hub_user.threads.count() >= GUEST_THREADS_LIMIT:
+        raise GuestQuotaExceededError(
+            f'Guest Sandbox is limited to {GUEST_THREADS_LIMIT} active threads. Sign in with Google to continue.'
+        )
+
+
+def assert_can_start_turn(hub_user: HubUser, *, is_new_thread: bool) -> None:
+    """Enforce Guest Sandbox 24h turn limit and thread limit; no-op for OAuth users."""
+    if hub_user.owner_type != HubUser.OWNER_PUBLIC:
+        return
+    if hub_user.turns_used_24h >= GUEST_TURNS_LIMIT:
+        raise GuestQuotaExceededError(
+            f'Guest Sandbox is limited to {GUEST_TURNS_LIMIT} turns per 24 hours. Sign in with Google to continue.'
+        )
+    if is_new_thread:
+        assert_can_create_thread(hub_user)
+
+
+def consume_turn_quota(hub_user: HubUser) -> None:
+    """Atomically increment 24h turn usage for Guest Sandbox users; no-op for OAuth users."""
+    if hub_user.owner_type != HubUser.OWNER_PUBLIC:
+        return
+    HubUser.objects.filter(pk=hub_user.pk).update(
+        turns_used_24h=F('turns_used_24h') + 1,
+    )
+    hub_user.refresh_from_db(fields=['turns_used_24h'])
 
 
 def resolve_or_create_visitor(request) -> Tuple[HubUser, Optional[str]]:

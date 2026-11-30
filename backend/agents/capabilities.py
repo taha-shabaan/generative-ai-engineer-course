@@ -1,11 +1,9 @@
 import os
-import re
-import uuid
 from typing import Any
 
 import httpx
 
-from agents.models import RagDocument
+from agents.vector_store import get_vector_store
 
 
 def search_web_context(query: str, max_results: int = 3) -> list[dict[str, str]]:
@@ -48,46 +46,11 @@ def retrieve_rag_context(
         os.environ.get('ENV_VECTOR_STORE_PROVIDER')
         or os.environ.get('VECTOR_STORE_PROVIDER', 'pgvector')
     ).strip().lower()
-    if not query.strip() or not attachment_ids:
-        return []
-
-    valid_ids: list[uuid.UUID] = []
-    for raw_id in attachment_ids:
-        try:
-            valid_ids.append(uuid.UUID(str(raw_id)))
-        except (ValueError, TypeError):
-            continue
-
-    if not valid_ids:
-        return []
-
-    query_tokens = {tok for tok in re.findall(r'\w+', query.lower()) if len(tok) >= 2}
-    scored_chunks: list[tuple[int, int, dict[str, str]]] = []
-    order_idx = 0
-
-    for doc in RagDocument.objects.filter(id__in=valid_ids):
-        doc_chunks = doc.content_chunks if isinstance(doc.content_chunks, list) else []
-        for chunk in doc_chunks:
-            text = str(chunk).strip()
-            if not text:
-                continue
-            chunk_lower = text.lower()
-            score = sum(1 for tok in query_tokens if tok in chunk_lower)
-            scored_chunks.append(
-                (
-                    score,
-                    -order_idx,
-                    {
-                        'source': doc.name,
-                        'content': text,
-                        'vector_store': doc.vector_store or provider,
-                    },
-                )
-            )
-            order_idx += 1
-
-    scored_chunks.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    return [item[2] for item in scored_chunks[:max_chunks]]
+    return get_vector_store(provider=provider).retrieve(
+        query,
+        attachment_ids=attachment_ids,
+        max_chunks=max_chunks,
+    )
 
 
 def run_pre_llm_enrichment(

@@ -4,7 +4,7 @@ import time
 import uuid
 
 from django.db import transaction
-from django.db.models import F, Q
+from django.db.models import Q
 from django.http import StreamingHttpResponse
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
@@ -13,9 +13,9 @@ from rest_framework.views import APIView
 from agents import multimodal
 
 from agents.identity import (
-    GUEST_THREADS_LIMIT,
-    GUEST_TURNS_LIMIT,
+    GuestQuotaExceededError,
     OAuthVerificationError,
+    assert_can_create_thread,
     attach_oauth_session_cookie,
     attach_visitor_cookie,
     authenticate_and_merge_oauth,
@@ -28,9 +28,9 @@ from agents.identity import (
 from agents.llm_factory import stream_chat_completion
 from agents.model_catalog import get_models_catalog
 from agents.turn_runner import TurnRunner, TurnValidationError
+from agents.vector_store import extract_document_chunks, get_vector_store
 from agents.models import (
     HubUser,
-    RagDocument,
     Thread,
     Turn,
     WorkspaceSheet,
@@ -280,13 +280,12 @@ class ThreadListCreateView(APIView):
         correlation_id = _correlation_id_from(request)
         hub_user, signed_cookie = resolve_or_create_visitor(request)
 
-        if (
-            hub_user.owner_type == HubUser.OWNER_PUBLIC
-            and hub_user.threads.count() >= GUEST_THREADS_LIMIT
-        ):
+        try:
+            assert_can_create_thread(hub_user)
+        except GuestQuotaExceededError as exc:
             return _error_response(
                 code='RATE_LIMITED',
-                message=f'Guest Sandbox is limited to {GUEST_THREADS_LIMIT} active threads. Sign in with Google to continue.',
+                message=str(exc),
                 status=429,
                 correlation_id=correlation_id,
                 signed_cookie=signed_cookie,
@@ -713,41 +712,6 @@ def _format_file_size(num_bytes: int) -> str:
     return f'{max(1, round(num_bytes / 1024))} KB'
 
 
-def _chunk_text(text: str, chunk_size: int = 800) -> list[str]:
-    cleaned = ' '.join(text.split())
-    if not cleaned:
-        return []
-    return [cleaned[i : i + chunk_size] for i in range(0, len(cleaned), chunk_size)]
-
-
-def _extract_pdf_pages_and_chunks(uploaded_file) -> tuple[int, list[str]]:
-    """Return (pages, text_chunks) for an uploaded PDF using pypdf or UTF-8 fallback."""
-    raw_bytes = uploaded_file.read()
-    uploaded_file.seek(0)
-    extracted_text = ''
-    pages = 1
-    try:
-        import io
-        from pypdf import PdfReader
-
-        reader = PdfReader(io.BytesIO(raw_bytes))
-        pages = max(1, len(reader.pages))
-        extracted_text = '\n'.join(page.extract_text() or '' for page in reader.pages).strip()
-    except Exception:
-        pages = max(1, raw_bytes.count(b'/Type /Page'))
-
-    if not extracted_text:
-        decoded = raw_bytes.decode('utf-8', errors='ignore')
-        lines = [
-            line.strip()
-            for line in decoded.splitlines()
-            if line.strip() and not line.strip().startswith(('%PDF', '%%EOF'))
-        ]
-        extracted_text = '\n'.join(lines)
-
-    return pages, _chunk_text(extracted_text)
-
-
 class RagUploadView(APIView):
     """Upload and index a PDF document for Agent 07 RAG grounding."""
 
@@ -779,21 +743,16 @@ class RagUploadView(APIView):
                 signed_cookie=signed_cookie,
             )
 
-        pages, text_chunks = _extract_pdf_pages_and_chunks(uploaded_file)
-        chunks_count = max(1, len(text_chunks))
+        pages, text_chunks = extract_document_chunks(uploaded_file)
         size_label = _format_file_size(int(getattr(uploaded_file, 'size', 0) or 0))
-        default_store = os.environ.get('ENV_VECTOR_STORE_PROVIDER', 'pgvector').strip() or 'pgvector'
-        vector_store = str(request.data.get('vector_store') or default_store).strip() or default_store
-
-        doc = RagDocument.objects.create(
+        requested_store = str(request.data.get('vector_store') or '').strip() or None
+        store = get_vector_store(provider=requested_store)
+        doc = store.index_document(
             owner=hub_user,
             name=filename[:255],
             pages=pages,
-            chunks=chunks_count,
-            size=size_label,
-            status=RagDocument.STATUS_READY,
-            vector_store=vector_store[:32],
-            content_chunks=text_chunks,
+            size_label=size_label,
+            chunks=text_chunks,
         )
 
         return _json_response(
