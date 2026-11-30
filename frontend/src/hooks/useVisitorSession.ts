@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   buildSupabaseGoogleOAuthUrl,
   extractOAuthAccessTokenFromHash,
+  extractOAuthCallbackFromUrl,
   fetchAuthMe,
   logoutUser,
   signInWithGoogleToken,
@@ -14,6 +15,7 @@ export interface AuthApiAdapter {
   signInWithGoogleToken: typeof signInWithGoogleToken;
   logoutUser: typeof logoutUser;
   extractOAuthAccessTokenFromHash: typeof extractOAuthAccessTokenFromHash;
+  extractOAuthCallbackFromUrl?: typeof extractOAuthCallbackFromUrl;
   buildSupabaseGoogleOAuthUrl: typeof buildSupabaseGoogleOAuthUrl;
 }
 
@@ -29,6 +31,7 @@ export interface VisitorSessionState {
   isAuthBusy: boolean;
   handleGoogleSignIn: () => void;
   handleSignOut: () => Promise<void>;
+  dismissIdentityError: () => void;
   incrementGuestTurnsUsed: (isNewThread: boolean) => void;
   refreshIdentity: () => Promise<VisitorIdentity | null>;
 }
@@ -38,6 +41,7 @@ const DEFAULT_AUTH_API: AuthApiAdapter = {
   signInWithGoogleToken,
   logoutUser,
   extractOAuthAccessTokenFromHash,
+  extractOAuthCallbackFromUrl,
   buildSupabaseGoogleOAuthUrl,
 };
 
@@ -74,14 +78,39 @@ export function useVisitorSession(
     let cancelled = false;
 
     const bootstrapSession = async () => {
-      const oauthToken = authApi.extractOAuthAccessTokenFromHash(window.location.hash);
-      if (oauthToken) {
-        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+      let oauthError: string | null = null;
+      const callback = authApi.extractOAuthCallbackFromUrl
+        ? authApi.extractOAuthCallbackFromUrl(window.location.hash, window.location.search)
+        : (() => {
+            const accessToken = authApi.extractOAuthAccessTokenFromHash(window.location.hash);
+            return { accessToken, error: null, hasCallbackParams: Boolean(accessToken) };
+          })();
+
+      if (callback.hasCallbackParams) {
+        const cleanParams = new URLSearchParams(window.location.search);
+        cleanParams.delete('code');
+        cleanParams.delete('error');
+        cleanParams.delete('error_description');
+        const nextSearch = cleanParams.toString();
+        window.history.replaceState(
+          null,
+          '',
+          `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`,
+        );
+      }
+
+      if (callback.error) {
+        oauthError = callback.error;
+        if (!cancelled) {
+          setIdentityError(oauthError);
+        }
+      } else if (callback.accessToken) {
         try {
-          await authApi.signInWithGoogleToken(oauthToken);
+          await authApi.signInWithGoogleToken(callback.accessToken);
         } catch (err) {
+          oauthError = err instanceof Error ? err.message : 'Google OAuth sign-in failed';
           if (!cancelled) {
-            setIdentityError(err instanceof Error ? err.message : 'Google OAuth sign-in failed');
+            setIdentityError(oauthError);
           }
         }
       }
@@ -91,11 +120,13 @@ export function useVisitorSession(
         .then((data) => {
           if (!cancelled) {
             setIdentity(data);
-            setIdentityError(null);
+            if (!oauthError) {
+              setIdentityError(null);
+            }
           }
         })
         .catch((err) => {
-          if (!cancelled) {
+          if (!cancelled && !oauthError) {
             setIdentityError(err instanceof Error ? err.message : 'Unable to load visitor identity');
           }
         });
@@ -146,12 +177,17 @@ export function useVisitorSession(
     );
   }, []);
 
+  const dismissIdentityError = useCallback(() => {
+    setIdentityError(null);
+  }, []);
+
   return {
     identity,
     identityError,
     isAuthBusy,
     handleGoogleSignIn,
     handleSignOut,
+    dismissIdentityError,
     incrementGuestTurnsUsed,
     refreshIdentity,
   };

@@ -742,6 +742,68 @@ describe('HubShell', () => {
     expect(screen.queryByText('Merged Guest Thread')).not.toBeInTheDocument();
   });
 
+  it('preserves and displays OAuth callback errors even after Guest Sandbox loads', async () => {
+    window.location.hash = '#access_token=bad-jwt';
+
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url.includes('/api/auth/oauth') && method === 'POST') {
+        return Promise.resolve(jsonResponse({ detail: 'Invalid JWT signature.' }, 401));
+      }
+      if (url.includes('/api/auth/me')) {
+        return Promise.resolve(
+          jsonResponse({
+            owner_type: 'public',
+            owner_id: 'vis_guest_err',
+            quota: { turns_used: 0, turns_limit: 15, threads_used: 0, threads_limit: 5 },
+          }),
+        );
+      }
+      if (url.includes('/api/models')) return Promise.resolve(jsonResponse(DEFAULT_MODELS_PAYLOAD));
+      if (url.includes('/api/threads')) return Promise.resolve(jsonResponse({ threads: [] }));
+      return Promise.resolve(jsonResponse({}));
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    render(<HubShell />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('auth-tier-pill')).toHaveTextContent('Guest Sandbox');
+    });
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Invalid JWT signature.');
+
+    fireEvent.click(screen.getByRole('button', { name: /Dismiss authentication error/i }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('surfaces PKCE ?code= callback error instead of silently ignoring it', async () => {
+    window.history.replaceState(null, '', '/?code=pkce-code-123');
+
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/me')) {
+        return Promise.resolve(
+          jsonResponse({ owner_type: 'public', owner_id: 'vis_pkce', quota: null }),
+        );
+      }
+      if (url.includes('/api/models')) return Promise.resolve(jsonResponse(DEFAULT_MODELS_PAYLOAD));
+      if (url.includes('/api/threads')) return Promise.resolve(jsonResponse({ threads: [] }));
+      return Promise.resolve(jsonResponse({}));
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    render(<HubShell />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/PKCE code/i);
+    });
+    expect(window.location.search).toBe('');
+  });
+
   it('submits active Capability Toggles (Web Search, RAG, Speak) in POST /api/chat', async () => {
     const sseBody =
       'data: {"type":"turn.started","thread_id":"t_cap_1","turn_id":"turn_u1","id_correlation":"cor_1"}\n\n' +

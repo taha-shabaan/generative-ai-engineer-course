@@ -227,3 +227,20 @@ class MultimodalSeamTests(TestCase):
         self.assertEqual(result['provider'], 'fake')
         self.assertEqual(result['model'], 'fake-model-1')
         self.assertIn('https://cdn.example.com/generated?q=A sunlit studio', result['artifact']['content'])
+
+    def test_verify_supabase_jwt_reports_missing_supabase_url_for_asymmetric_alg(self):
+        import base64
+        import json
+        from unittest.mock import patch
+
+        from agents.identity import OAuthVerificationError, verify_supabase_jwt
+
+        header = base64.urlsafe_b64encode(json.dumps({'alg': 'ES256', 'typ': 'JWT'}).encode()).decode().rstrip('=')
+        payload = base64.urlsafe_b64encode(json.dumps({'sub': 'u_1'}).encode()).decode().rstrip('=')
+        token = f'{header}.{payload}.sig'
+
+        with patch.dict('os.environ', {'ENV_SUPABASE_URL': '', 'SUPABASE_URL': ''}):
+            with self.settings(SUPABASE_URL=''):
+                with self.assertRaises(OAuthVerificationError) as ctx:
+                    verify_supabase_jwt(token)
+        self.assertIn('SUPABASE_URL is not configured', str(ctx.exception))

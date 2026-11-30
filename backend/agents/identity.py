@@ -93,14 +93,17 @@ def _verify_asymmetric_jwt(
     signature: bytes,
     header: dict,
     jwks_fetcher: Optional[JwksFetcher] = None,
-) -> bool:
+) -> None:
+    """Verify RS256/ES256 JWT signature against Supabase JWKS; raise OAuthVerificationError on failure."""
     supabase_url = (
         getattr(settings, 'SUPABASE_URL', '')
         or os.environ.get('ENV_SUPABASE_URL', '')
         or os.environ.get('SUPABASE_URL', '')
     ).rstrip('/')
     if not supabase_url and jwks_fetcher is None:
-        return False
+        raise OAuthVerificationError(
+            'SUPABASE_URL is not configured on the backend for JWKS verification.'
+        )
 
     jwks_url = f'{supabase_url}/auth/v1/.well-known/jwks.json' if supabase_url else ''
     try:
@@ -109,15 +112,15 @@ def _verify_asymmetric_jwt(
         else:
             with urllib.request.urlopen(jwks_url, timeout=3.0) as resp:
                 jwks = json.loads(resp.read().decode('utf-8'))
-    except Exception:
-        return False
+    except Exception as exc:
+        raise OAuthVerificationError('Unable to fetch Supabase JWKS keys.') from exc
 
     kid = header.get('kid')
     alg = header.get('alg')
     keys = jwks.get('keys', [])
     matched = [k for k in keys if not kid or k.get('kid') == kid]
     if not matched:
-        return False
+        raise OAuthVerificationError('No matching JWKS key found for token.')
 
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import hashes
@@ -133,7 +136,7 @@ def _verify_asymmetric_jwt(
                 e = int.from_bytes(_b64url_decode(jwk['e']), 'big')
                 pub_key = RSAPublicNumbers(e, n).public_key()
                 pub_key.verify(signature, signing_input, padding.PKCS1v15(), hashes.SHA256())
-                return True
+                return
             if kty == 'EC' and alg == 'ES256':
                 x = int.from_bytes(_b64url_decode(jwk['x']), 'big')
                 y = int.from_bytes(_b64url_decode(jwk['y']), 'big')
@@ -143,10 +146,10 @@ def _verify_asymmetric_jwt(
                 s = int.from_bytes(signature[half:], 'big')
                 der_sig = utils.encode_dss_signature(r, s)
                 pub_key.verify(der_sig, signing_input, ec.ECDSA(hashes.SHA256()))
-                return True
+                return
         except (InvalidSignature, KeyError, ValueError):
             continue
-    return False
+    raise OAuthVerificationError('Invalid JWT signature.')
 
 
 def verify_supabase_jwt(
@@ -180,8 +183,7 @@ def verify_supabase_jwt(
         if not hmac.compare_digest(signature, expected):
             raise OAuthVerificationError('Invalid JWT signature.')
     elif alg in ('RS256', 'ES256'):
-        if not _verify_asymmetric_jwt(signing_input, signature, header, jwks_fetcher=jwks_fetcher):
-            raise OAuthVerificationError('Invalid JWT signature.')
+        _verify_asymmetric_jwt(signing_input, signature, header, jwks_fetcher=jwks_fetcher)
     else:
         raise OAuthVerificationError(f'Unsupported JWT algorithm: {alg}')
 

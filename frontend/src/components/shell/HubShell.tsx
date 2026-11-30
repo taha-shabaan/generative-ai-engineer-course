@@ -378,10 +378,24 @@ export function HubShell() {
                   <span>Sign in with Google</span>
                 </button>
               </div>
-            ) : visitor.identityError ? (
-              <p className="mt-2 text-amber-400">{visitor.identityError}</p>
             ) : (
               <p className={`mt-2 ${theme.mutedText}`}>Connecting visitor session...</p>
+            )}
+            {visitor.identityError && (
+              <div
+                role="alert"
+                className="mt-2 flex items-start justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-300"
+              >
+                <span>{visitor.identityError}</span>
+                <button
+                  type="button"
+                  onClick={visitor.dismissIdentityError}
+                  aria-label="Dismiss authentication error"
+                  className="shrink-0 font-semibold hover:text-amber-100"
+                >
+                  ×
+                </button>
+              </div>
             )}
           </div>
         </div>
