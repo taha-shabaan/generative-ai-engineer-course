@@ -123,9 +123,30 @@ export async function apiFetchRaw(path: string, options: RequestOptions = {}): P
 }
 
 export async function apiRequest<TResponse>(path: string, options: RequestOptions = {}): Promise<TResponse> {
-  const response = await apiFetchRaw(path, options);
+  const correlationId = options.correlationId ?? generateCorrelationId();
+  const response = await apiFetchRaw(path, { ...options, correlationId });
   if (response.status === 204) {
     return undefined as TResponse;
   }
-  return (await response.json()) as TResponse;
+  const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    throw new ApiError({
+      message: 'Backend API is not connected. Configure VITE_API_BASE_URL or connect the /api proxy.',
+      status: 503,
+      code: 'BACKEND_UNREACHABLE',
+      errorClass: 'transient',
+      correlationId,
+    });
+  }
+  try {
+    return (await response.json()) as TResponse;
+  } catch {
+    throw new ApiError({
+      message: 'Backend API returned an invalid JSON response.',
+      status: 502,
+      code: 'INVALID_API_RESPONSE',
+      errorClass: 'transient',
+      correlationId,
+    });
+  }
 }

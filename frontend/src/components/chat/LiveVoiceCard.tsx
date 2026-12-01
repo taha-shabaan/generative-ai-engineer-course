@@ -28,7 +28,7 @@ export function LiveVoiceCard({
     <div
       role="dialog"
       aria-label="Live Voice"
-      className={`absolute bottom-11 right-0 z-30 w-72 rounded-2xl border p-3.5 shadow-2xl backdrop-blur-md ${
+      className={`absolute bottom-11 right-0 z-30 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border p-3.5 shadow-2xl backdrop-blur-md ${
         theme.isDark
           ? 'border-white/15 bg-[#121622]/95 text-slate-100'
           : 'border-[#E7E5E4] bg-white/95 text-stone-900'

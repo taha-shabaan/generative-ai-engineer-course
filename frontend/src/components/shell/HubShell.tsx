@@ -255,7 +255,7 @@ export function HubShell() {
     <div
       data-testid="hub-shell"
       data-theme-mode={themeMode}
-      className={`flex h-screen w-full overflow-hidden transition-colors duration-200 ${theme.rootBg}`}
+      className={`flex h-dvh w-full overflow-hidden transition-colors duration-200 ${theme.rootBg}`}
     >
       {/* Mobile Sidebar Backdrop */}
       {isSidebarOpen && (
@@ -404,9 +404,9 @@ export function HubShell() {
       {/* Center Column: Top Header + Message Stage + Composer */}
       <main className="flex min-w-0 flex-1 flex-col">
         <header
-          className={`flex h-14 shrink-0 items-center justify-between px-4 ${theme.headerBg}`}
+          className={`flex h-14 shrink-0 items-center justify-between gap-2 px-3 sm:px-4 ${theme.headerBg}`}
         >
-          <div className="flex items-center gap-2.5">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
             <button
               ref={openSidebarBtnRef}
               type="button"
@@ -515,18 +515,18 @@ export function HubShell() {
         </div>
 
         {/* Composer */}
-        <div className="shrink-0 px-4 pb-5 pt-2">
+        <div className="shrink-0 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4 sm:pb-5">
           <GuardrailBanner
             theme={theme}
             issue={compatibilityIssue}
             onSelectModel={modelCatalog.setSelectedModelId}
           />
-          <div className={`relative mx-auto max-w-3xl p-3 ${theme.composerWrap}`}>
+          <div className={`relative mx-auto max-w-3xl p-2.5 sm:p-3 ${theme.composerWrap}`}>
             {isAgentMenuOpen && (
               <div
                 role="menu"
                 aria-label="Specialized Agent selector"
-                className={`absolute bottom-full left-0 z-30 mb-2 w-72 rounded-2xl border p-2 shadow-2xl ${theme.popoverBg}`}
+                className={`absolute bottom-full left-0 z-30 mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border p-2 shadow-2xl ${theme.popoverBg}`}
               >
                 <p
                   className={`px-2 py-1 text-[10px] font-semibold uppercase tracking-wider ${theme.mutedText}`}
@@ -645,8 +645,8 @@ export function HubShell() {
               aria-label="Message input"
               className={`w-full resize-none bg-transparent px-2 py-1 text-sm outline-none ${theme.inputText}`}
             />
-            <div className="mt-2 flex items-center justify-between px-1">
-              <div className="flex items-center gap-2">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-1">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                 <button
                   ref={agentTriggerBtnRef}
                   type="button"
@@ -676,7 +676,8 @@ export function HubShell() {
                   }`}
                 >
                   <Globe className="h-3.5 w-3.5" />
-                  <span>Web Search</span>
+                  <span className="sm:hidden">Search</span>
+                  <span className="hidden sm:inline">Web Search</span>
                 </button>
 
                 <button
@@ -750,7 +751,7 @@ export function HubShell() {
                   </>
                 )}
               </div>
-              <div className="relative flex shrink-0 items-center gap-1.5">
+              <div className="relative ml-auto flex shrink-0 items-center gap-1.5">
                 {isVoiceSheetOpen && (
                   <LiveVoiceCard
                     theme={theme}
@@ -822,7 +823,7 @@ export function HubShell() {
           type="button"
           aria-label="Close workspace overlay"
           onClick={() => setIsRightPanelOpen(false)}
-          className="fixed inset-0 z-30 bg-black/50 lg:hidden"
+          className="fixed inset-0 z-30 bg-black/50 xl:hidden"
         />
       )}
       {isRightPanelOpen && (

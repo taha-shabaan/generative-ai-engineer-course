@@ -185,23 +185,27 @@ describe('HubShell accessibility & responsive behavior', () => {
       expect(screen.getByTestId('quota-turns')).toBeInTheDocument();
     });
 
-    // Left sidebar: fixed drawer on <lg (375px / 768px), static 288px column on >=lg (1280px)
+    // Root shell uses dynamic mobile viewport height (h-dvh)
+    const hubShell = screen.getByTestId('hub-shell');
+    expect(hubShell.className).toContain('h-dvh');
+
+    // Left sidebar: fixed drawer on <lg (375px / 768px), static 288px column on >=lg (1024px+)
     const sidebar = screen.getByRole('complementary', { name: /Thread history sidebar/i });
     expect(sidebar.className).toContain('fixed');
     expect(sidebar.className).toContain('w-[288px]');
     expect(sidebar.className).toContain('lg:static');
     expect(sidebar.className).toContain('lg:translate-x-0');
 
-    // Right workspace panel: fixed drawer + overlay on <lg, static 390px column on >=lg
+    // Right workspace panel: fixed drawer + overlay on <xl (375px / 768px / 1024px), static 390px column on >=xl (1280px+)
     fireEvent.click(screen.getByRole('button', { name: /Open workspace panel/i }));
     const workspacePanel = screen.getByRole('complementary', { name: /Workspace panel/i });
     expect(workspacePanel.className).toContain('fixed');
     expect(workspacePanel.className).toContain('max-w-[390px]');
-    expect(workspacePanel.className).toContain('lg:static');
-    expect(workspacePanel.className).toContain('lg:w-[390px]');
+    expect(workspacePanel.className).toContain('xl:static');
+    expect(workspacePanel.className).toContain('xl:w-[390px]');
 
     const workspaceOverlay = screen.getByRole('button', { name: /Close workspace overlay/i });
-    expect(workspaceOverlay.className).toContain('lg:hidden');
+    expect(workspaceOverlay.className).toContain('xl:hidden');
 
     fireEvent.click(workspaceOverlay);
     expect(

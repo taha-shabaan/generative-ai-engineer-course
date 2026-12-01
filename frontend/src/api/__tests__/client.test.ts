@@ -78,6 +78,21 @@ describe('API client and typed adapters', () => {
       code: 'NETWORK_ERROR',
       errorClass: 'transient',
     });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response('<!doctype html><html></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      ),
+    );
+    await expect(apiRequest('/api/auth/me')).rejects.toMatchObject({
+      status: 503,
+      code: 'BACKEND_UNREACHABLE',
+      errorClass: 'transient',
+    });
   });
 
   it('maps /api/models and /api/threads DTOs cleanly to domain types', async () => {
