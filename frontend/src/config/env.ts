@@ -4,11 +4,15 @@ export interface FrontendEnvConfig {
   supabaseUrl: string;
 }
 
+function stripSurroundingQuotes(value: string): string {
+  return value.trim().replace(/^['"]+|['"]+$/g, '').trim();
+}
+
 function parseBooleanFlag(rawValue: string | undefined, defaultValue: boolean): boolean {
-  if (rawValue === undefined || rawValue.trim() === '') {
+  if (rawValue === undefined || stripSurroundingQuotes(rawValue) === '') {
     return defaultValue;
   }
-  const normalized = rawValue.trim().toLowerCase();
+  const normalized = stripSurroundingQuotes(rawValue).toLowerCase();
   if (normalized === 'true' || normalized === '1' || normalized === 'yes') {
     return true;
   }
@@ -19,10 +23,10 @@ function parseBooleanFlag(rawValue: string | undefined, defaultValue: boolean): 
 }
 
 function normalizeApiBaseUrl(rawUrl: string | undefined): string {
-  if (!rawUrl || rawUrl.trim() === '') {
+  if (!rawUrl || stripSurroundingQuotes(rawUrl) === '') {
     return '';
   }
-  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  const trimmed = stripSurroundingQuotes(rawUrl).replace(/\/+$/, '');
   if (trimmed.startsWith('/')) {
     return trimmed;
   }

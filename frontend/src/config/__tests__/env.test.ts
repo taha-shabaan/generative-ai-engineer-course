@@ -17,6 +17,15 @@ describe('loadEnvConfig', () => {
     expect(config.enableAudioTts).toBe(false);
   });
 
+  it('strips surrounding quotes from URLs and boolean flags', () => {
+    const config = loadEnvConfig({
+      VITE_SUPABASE_URL: '"https://example.supabase.co/"',
+      VITE_ENABLE_AUDIO_TTS: '"true"',
+    });
+    expect(config.supabaseUrl).toBe('https://example.supabase.co');
+    expect(config.enableAudioTts).toBe(true);
+  });
+
   it('throws on invalid URL or invalid boolean flag', () => {
     expect(() => loadEnvConfig({ VITE_API_BASE_URL: 'not-a-url' })).toThrow();
     expect(() => loadEnvConfig({ VITE_ENABLE_AUDIO_TTS: 'maybe' })).toThrow();
