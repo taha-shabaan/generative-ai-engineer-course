@@ -61,6 +61,67 @@ class NoSqliteSystemCheckTests(SimpleTestCase):
         self.assertEqual(errors[0].id, 'agents.E001')
 
 
+def _seed_checkpoint_rows(cursor, thread_ids: list[str]) -> None:
+    """Seed LangGraph checkpoint rows compatible with both minimal stub tables and real PostgresSaver schema."""
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS checkpoints (
+            thread_id TEXT NOT NULL,
+            checkpoint_id TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS checkpoint_blobs (
+            thread_id TEXT NOT NULL,
+            channel TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS checkpoint_writes (
+            thread_id TEXT NOT NULL,
+            task_id TEXT NOT NULL
+        );
+        """
+    )
+    cursor.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'checkpoints'"
+    )
+    cp_cols = {row[0] for row in cursor.fetchall()}
+    for idx, tid in enumerate(thread_ids):
+        cp_id = f'cp_{idx}'
+        if 'checkpoint' in cp_cols:
+            cursor.execute(
+                """
+                INSERT INTO checkpoints (thread_id, checkpoint_ns, checkpoint_id, checkpoint, metadata)
+                VALUES (%s, '', %s, '{}'::jsonb, '{}'::jsonb)
+                """,
+                [tid, cp_id],
+            )
+            cursor.execute(
+                """
+                INSERT INTO checkpoint_blobs (thread_id, checkpoint_ns, channel, version, type)
+                VALUES (%s, '', 'messages', '1', 'empty')
+                """,
+                [tid],
+            )
+            cursor.execute(
+                """
+                INSERT INTO checkpoint_writes (thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, blob)
+                VALUES (%s, '', %s, %s, 0, 'messages', 'empty', %s)
+                """,
+                [tid, cp_id, f'task_{idx}', b''],
+            )
+        else:
+            cursor.execute(
+                'INSERT INTO checkpoints (thread_id, checkpoint_id) VALUES (%s, %s)',
+                [tid, cp_id],
+            )
+            cursor.execute(
+                "INSERT INTO checkpoint_blobs (thread_id, channel) VALUES (%s, 'messages')",
+                [tid],
+            )
+            cursor.execute(
+                'INSERT INTO checkpoint_writes (thread_id, task_id) VALUES (%s, %s)',
+                [tid, f'task_{idx}'],
+            )
+
+
 class ThreadEndpointsTests(APITestCase):
     def test_create_and_list_threads_scoped_to_visitor_and_updates_auth_me_quota(self):
         create_resp = self.client.post(
@@ -153,26 +214,7 @@ class ThreadEndpointsTests(APITestCase):
 
         # Ensure LangGraph checkpoint tables exist in test DB and contain rows for this thread_id
         with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                CREATE TABLE IF NOT EXISTS checkpoints (
-                    thread_id TEXT NOT NULL,
-                    checkpoint_id TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS checkpoint_blobs (
-                    thread_id TEXT NOT NULL,
-                    channel TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS checkpoint_writes (
-                    thread_id TEXT NOT NULL,
-                    task_id TEXT NOT NULL
-                );
-                INSERT INTO checkpoints (thread_id, checkpoint_id) VALUES (%s, 'cp_1');
-                INSERT INTO checkpoint_blobs (thread_id, channel) VALUES (%s, 'messages');
-                INSERT INTO checkpoint_writes (thread_id, task_id) VALUES (%s, 'task_1');
-                """,
-                [tid, tid, tid],
-            )
+            _seed_checkpoint_rows(cursor, [tid])
 
         del_resp = self.client.delete(f'/api/threads/{tid}')
         self.assertEqual(del_resp.status_code, 204)
@@ -348,26 +390,7 @@ class GuestSandboxTtlCleanupTests(APITestCase):
         expired_tid = str(expired_thread.thread_id)
         active_tid = str(active_thread.thread_id)
         with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                CREATE TABLE IF NOT EXISTS checkpoints (
-                    thread_id TEXT NOT NULL,
-                    checkpoint_id TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS checkpoint_blobs (
-                    thread_id TEXT NOT NULL,
-                    channel TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS checkpoint_writes (
-                    thread_id TEXT NOT NULL,
-                    task_id TEXT NOT NULL
-                );
-                INSERT INTO checkpoints (thread_id, checkpoint_id) VALUES (%s, 'cp_exp'), (%s, 'cp_act');
-                INSERT INTO checkpoint_blobs (thread_id, channel) VALUES (%s, 'messages');
-                INSERT INTO checkpoint_writes (thread_id, task_id) VALUES (%s, 'task_exp');
-                """,
-                [expired_tid, active_tid, expired_tid, expired_tid],
-            )
+            _seed_checkpoint_rows(cursor, [expired_tid, active_tid])
 
         call_command('cleanup_expired_guests')
 

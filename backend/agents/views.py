@@ -43,6 +43,12 @@ from agents.workspace_oauth import (
     resolve_workspace_access_token,
     revoke_workspace_tokens,
 )
+from ai_engine.workspace import (
+    append_google_sheet_row,
+    default_workspace_http_request as workspace_http_request,
+    read_google_sheet,
+    write_google_sheet_rows,
+)
 from agents.models import (
     HubUser,
     Thread,
@@ -572,6 +578,7 @@ class ThreadDetailView(APIView):
 
         with transaction.atomic():
             Attachment.objects.filter(thread=thread).delete()
+            RagDocument.objects.filter(thread=thread).delete()
             thread.delete()
             purge_langgraph_checkpoints([tid])
 
@@ -817,23 +824,12 @@ def _sanitize_sheet_rows(raw_rows: object) -> list[dict] | None:
 
 
 class SheetsWorkspaceView(APIView):
-    """Read or update per-user editable Sheet rows (OAuth Drive or Demo Sandbox)."""
+    """Read or update per-user editable Sheet rows (OAuth Google Sheets or Demo Sandbox)."""
 
     authentication_classes = []
     permission_classes = []
 
-    def _serialize(self, sheet: WorkspaceSheet, hub_user: HubUser) -> dict:
-        mode = 'oauth' if get_workspace_status(hub_user)['connected'] else 'sandbox'
-        return {
-            'sheet_name': sheet.sheet_name,
-            'mode': mode,
-            'rows': sheet.rows,
-            'updated_at': sheet.updated_at.isoformat(),
-        }
-
-    def get(self, request):
-        correlation_id = _correlation_id_from(request)
-        hub_user, signed_cookie = resolve_or_create_visitor(request)
+    def _get_or_init_sandbox_sheet(self, hub_user: HubUser) -> WorkspaceSheet:
         sheet, created = WorkspaceSheet.objects.get_or_create(
             owner=hub_user,
             defaults={
@@ -844,6 +840,55 @@ class SheetsWorkspaceView(APIView):
         if not created and not sheet.rows:
             sheet.rows = list(_DEFAULT_SANDBOX_SHEET_ROWS)
             sheet.save(update_fields=['rows', 'updated_at'])
+        return sheet
+
+    def _serialize(
+        self,
+        sheet: WorkspaceSheet,
+        hub_user: HubUser,
+        *,
+        sheet_name: str | None = None,
+        rows: list[dict] | None = None,
+        spreadsheet_id: str | None = None,
+    ) -> dict:
+        mode = 'oauth' if get_workspace_status(hub_user)['connected'] else 'sandbox'
+        payload: dict = {
+            'sheet_name': sheet_name or sheet.sheet_name,
+            'mode': mode,
+            'rows': rows if rows is not None else sheet.rows,
+            'updated_at': sheet.updated_at.isoformat(),
+        }
+        if spreadsheet_id:
+            payload['spreadsheet_id'] = spreadsheet_id
+        return payload
+
+    def get(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        sheet = self._get_or_init_sandbox_sheet(hub_user)
+        token = resolve_workspace_access_token(hub_user)
+        requested_id = str(request.query_params.get('spreadsheet_id') or '').strip() or None
+        if token:
+            try:
+                live = read_google_sheet(
+                    token,
+                    spreadsheet_id=requested_id,
+                    http_requester=workspace_http_request,
+                )
+                return _json_response(
+                    self._serialize(
+                        sheet,
+                        hub_user,
+                        sheet_name=live['sheet_name'],
+                        rows=live['rows'],
+                        spreadsheet_id=live.get('spreadsheet_id'),
+                    ),
+                    status=200,
+                    correlation_id=correlation_id,
+                    signed_cookie=signed_cookie,
+                )
+            except Exception:
+                pass
 
         return _json_response(
             self._serialize(sheet, hub_user),
@@ -867,6 +912,23 @@ class SheetsWorkspaceView(APIView):
             )
 
         sheet_name = str(data.get('sheet_name') or 'Q4_AI_Hub_Tracker').strip()[:150] or 'Q4_AI_Hub_Tracker'
+        spreadsheet_id = str(data.get('spreadsheet_id') or '').strip() or None
+        token = resolve_workspace_access_token(hub_user)
+        if token:
+            try:
+                if not spreadsheet_id:
+                    live = read_google_sheet(token, http_requester=workspace_http_request)
+                    spreadsheet_id = live.get('spreadsheet_id')
+                if spreadsheet_id:
+                    write_google_sheet_rows(
+                        token,
+                        spreadsheet_id,
+                        cleaned_rows,
+                        http_requester=workspace_http_request,
+                    )
+            except Exception:
+                pass
+
         sheet, _ = WorkspaceSheet.objects.update_or_create(
             owner=hub_user,
             defaults={
@@ -874,6 +936,193 @@ class SheetsWorkspaceView(APIView):
                 'rows': cleaned_rows,
             },
         )
+        return _json_response(
+            self._serialize(sheet, hub_user, spreadsheet_id=spreadsheet_id),
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        raw_row = data.get('row') if isinstance(data.get('row'), dict) else data
+        cleaned_list = _sanitize_sheet_rows([raw_row]) if isinstance(raw_row, dict) else None
+        if not cleaned_list:
+            return _error_response(
+                code='INVALID_SHEET_ROW',
+                message='row must be a valid sheet row object.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+        new_row = cleaned_list[0]
+        sheet = self._get_or_init_sandbox_sheet(hub_user)
+        token = resolve_workspace_access_token(hub_user)
+        requested_id = str(data.get('spreadsheet_id') or '').strip() or None
+        if token:
+            try:
+                live = read_google_sheet(
+                    token,
+                    spreadsheet_id=requested_id,
+                    http_requester=workspace_http_request,
+                )
+                target_id = live.get('spreadsheet_id')
+                if target_id:
+                    headers = list(live['rows'][0].keys()) if live['rows'] else list(new_row.keys())
+                    append_google_sheet_row(
+                        token,
+                        target_id,
+                        new_row,
+                        headers=headers,
+                        http_requester=workspace_http_request,
+                    )
+                    updated_live = read_google_sheet(
+                        token,
+                        spreadsheet_id=target_id,
+                        http_requester=workspace_http_request,
+                    )
+                    return _json_response(
+                        self._serialize(
+                            sheet,
+                            hub_user,
+                            sheet_name=live['sheet_name'],
+                            rows=updated_live['rows'],
+                            spreadsheet_id=target_id,
+                        ),
+                        status=201,
+                        correlation_id=correlation_id,
+                        signed_cookie=signed_cookie,
+                    )
+            except Exception:
+                pass
+
+        sheet.rows = [*list(sheet.rows or []), new_row]
+        sheet.save(update_fields=['rows', 'updated_at'])
+        return _json_response(
+            self._serialize(sheet, hub_user),
+            status=201,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+    def patch(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        row_id = data.get('row_id')
+        updates = data.get('updates') if isinstance(data.get('updates'), dict) else None
+        if row_id is None or not updates:
+            return _error_response(
+                code='INVALID_PATCH_PAYLOAD',
+                message='row_id and updates object are required.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        sheet = self._get_or_init_sandbox_sheet(hub_user)
+        token = resolve_workspace_access_token(hub_user)
+        requested_id = str(data.get('spreadsheet_id') or '').strip() or None
+        if token:
+            try:
+                live = read_google_sheet(
+                    token,
+                    spreadsheet_id=requested_id,
+                    http_requester=workspace_http_request,
+                )
+                target_id = live.get('spreadsheet_id')
+                if target_id:
+                    updated_rows = [
+                        {**r, **updates} if str(r.get('id')) == str(row_id) else r
+                        for r in live['rows']
+                    ]
+                    write_google_sheet_rows(
+                        token,
+                        target_id,
+                        updated_rows,
+                        http_requester=workspace_http_request,
+                    )
+                    return _json_response(
+                        self._serialize(
+                            sheet,
+                            hub_user,
+                            sheet_name=live['sheet_name'],
+                            rows=updated_rows,
+                            spreadsheet_id=target_id,
+                        ),
+                        status=200,
+                        correlation_id=correlation_id,
+                        signed_cookie=signed_cookie,
+                    )
+            except Exception:
+                pass
+
+        sheet.rows = [
+            {**r, **updates} if str(r.get('id')) == str(row_id) else r
+            for r in (sheet.rows or [])
+        ]
+        sheet.save(update_fields=['rows', 'updated_at'])
+        return _json_response(
+            self._serialize(sheet, hub_user),
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+    def delete(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        row_id = request.query_params.get('row_id') or data.get('row_id')
+        if row_id is None:
+            return _error_response(
+                code='MISSING_ROW_ID',
+                message='row_id is required to delete a sheet row.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        sheet = self._get_or_init_sandbox_sheet(hub_user)
+        token = resolve_workspace_access_token(hub_user)
+        requested_id = str(
+            request.query_params.get('spreadsheet_id') or data.get('spreadsheet_id') or ''
+        ).strip() or None
+        if token:
+            try:
+                live = read_google_sheet(
+                    token,
+                    spreadsheet_id=requested_id,
+                    http_requester=workspace_http_request,
+                )
+                target_id = live.get('spreadsheet_id')
+                if target_id:
+                    remaining_rows = [r for r in live['rows'] if str(r.get('id')) != str(row_id)]
+                    write_google_sheet_rows(
+                        token,
+                        target_id,
+                        remaining_rows,
+                        http_requester=workspace_http_request,
+                    )
+                    return _json_response(
+                        self._serialize(
+                            sheet,
+                            hub_user,
+                            sheet_name=live['sheet_name'],
+                            rows=remaining_rows,
+                            spreadsheet_id=target_id,
+                        ),
+                        status=200,
+                        correlation_id=correlation_id,
+                        signed_cookie=signed_cookie,
+                    )
+            except Exception:
+                pass
+
+        sheet.rows = [r for r in (sheet.rows or []) if str(r.get('id')) != str(row_id)]
+        sheet.save(update_fields=['rows', 'updated_at'])
         return _json_response(
             self._serialize(sheet, hub_user),
             status=200,
@@ -933,23 +1182,13 @@ class RagUploadView(APIView):
             chunks=text_chunks,
         )
 
-        from agents.storage import get_media_storage
-
-        storage = get_media_storage()
-        s3_key = multimodal.build_media_s3_key(
-            'rag',
-            str(hub_user.id),
-            f'{doc.id}_{multimodal._sanitize_s3_filename(filename)}',
+        stored_media = multimodal.store_rag_document(
+            doc=doc,
+            owner=hub_user,
+            filename=filename,
+            raw_bytes=raw_pdf_bytes,
         )
-        s3_uri = storage.put_bytes(
-            key=s3_key,
-            data=raw_pdf_bytes,
-            content_type='application/pdf',
-        )
-        doc.s3_key = s3_key
-        doc.s3_uri = s3_uri
-        doc.save(update_fields=['s3_key', 's3_uri'])
-        presigned_url = storage.generate_presigned_url(s3_uri)
+        presigned_url = stored_media['url']
 
         return _json_response(
             {

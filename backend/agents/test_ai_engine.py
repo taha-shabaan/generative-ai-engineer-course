@@ -229,3 +229,28 @@ class DeterministicSevenAgentRoutingTests(TestCase):
         )
         with self.assertRaises(ValueError):
             list(registry.stream_turn(run_context=ctx, message='hi', history=[]))
+
+
+class RuntimeRegistryCheckpointerTests(TestCase):
+    def test_runtime_registry_wires_postgres_saver_with_strict_msgpack_and_falls_back_gracefully(self):
+        import os
+        from unittest.mock import patch
+        from langgraph.checkpoint.postgres import PostgresSaver
+
+        from agents import llm_factory
+        from ai_engine.checkpoint import STRICT_RECURSION_LIMIT, create_strict_serde
+
+        fake_saver = PostgresSaver(object(), serde=create_strict_serde())
+        with patch.object(llm_factory, 'build_checkpointer_from_url', return_value=fake_saver) as mock_build:
+            registry = llm_factory.get_runtime_registry(force_refresh=True)
+            mock_build.assert_called_once()
+            self.assertIs(registry._checkpointer, fake_saver)
+            self.assertEqual(os.environ.get('LANGGRAPH_STRICT_MSGPACK'), 'true')
+            self.assertEqual(STRICT_RECURSION_LIMIT, 15)
+
+        with patch.object(llm_factory, 'build_checkpointer_from_url', side_effect=RuntimeError('db offline')):
+            fallback_registry = llm_factory.get_runtime_registry(force_refresh=True)
+            self.assertIsNone(fallback_registry._checkpointer)
+
+        # Reset cached registry so subsequent tests start clean
+        llm_factory.reset_runtime_registry()

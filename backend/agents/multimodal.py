@@ -152,6 +152,33 @@ def store_uploaded_image(
     }
 
 
+def store_rag_document(
+    *,
+    doc: Any,
+    owner: HubUser,
+    filename: str,
+    raw_bytes: bytes,
+) -> dict[str, str]:
+    """Store an uploaded RAG PDF in S3, persist canonical s3_key/s3_uri, and mint a presigned URL."""
+    safe_name = _sanitize_s3_filename(filename or 'document.pdf')
+    s3_key = build_media_s3_key('rag', str(owner.id), f'{doc.id}_{safe_name}')
+    storage = media_storage.get_media_storage()
+    s3_uri = storage.put_bytes(
+        key=s3_key,
+        data=raw_bytes,
+        content_type='application/pdf',
+    )
+    doc.s3_key = s3_key
+    doc.s3_uri = s3_uri
+    doc.save(update_fields=['s3_key', 's3_uri'])
+    presigned_url = storage.generate_presigned_url(s3_uri)
+    return {
+        's3_key': s3_key,
+        's3_uri': s3_uri,
+        'url': presigned_url,
+    }
+
+
 def get_uploaded_attachment(attachment_id: str) -> dict[str, Any] | None:
     """Retrieve an uploaded attachment DTO by ID, minting a fresh presigned URL on-read."""
     att = Attachment.objects.filter(id=attachment_id).first()

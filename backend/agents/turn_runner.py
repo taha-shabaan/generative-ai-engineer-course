@@ -2,8 +2,10 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
+
+import structlog
 
 from ai_engine.context import RunContext
 from agents.identity import (
@@ -19,6 +21,9 @@ from agents.model_catalog import (
 )
 from agents import multimodal
 from agents.models import Attachment, HubUser, RagDocument, Thread, Turn
+from agents.observability import bind_run_context
+
+_logger = structlog.get_logger('agents.turn_runner')
 
 
 class TurnValidationError(Exception):
@@ -232,6 +237,7 @@ class TurnRunner:
             workspace_access_token=workspace_access_token,
             raw_location=location,
         )
+        bind_run_context(run_id=run_context.run_id, id_correlation=run_context.id_correlation)
 
         return PreparedTurn(
             thread=thread,
@@ -259,20 +265,17 @@ class TurnRunner:
         start_ts = time.monotonic()
         run_context = prepared.run_context
         if correlation_id and run_context.id_correlation != correlation_id:
-            run_context = RunContext(
-                run_id=run_context.run_id,
-                id_correlation=correlation_id,
-                thread_id=run_context.thread_id,
-                agent_id=run_context.agent_id,
-                model_profile=run_context.model_profile,
-                visitor_id=run_context.visitor_id,
-                is_authenticated=run_context.is_authenticated,
-                is_guest_sandbox=run_context.is_guest_sandbox,
-                toggles=run_context.toggles,
-                attachment_ids=run_context.attachment_ids,
-                workspace_access_token=run_context.workspace_access_token,
-                raw_location=run_context.raw_location,
-            )
+            run_context = replace(run_context, id_correlation=correlation_id)
+        bind_run_context(run_id=run_context.run_id, id_correlation=run_context.id_correlation)
+
+        _logger.info(
+            'run.started',
+            str_workflow_id=f'agents.{prepared.agent_id}.turn',
+            str_step_id='stream_turn',
+            str_status='started',
+            thread_id=str(prepared.thread.thread_id),
+            model_id=prepared.model_profile.get('id', ''),
+        )
 
         yield {
             'type': 'turn.started',
@@ -312,6 +315,17 @@ class TurnRunner:
                             'artifact': multimodal.hydrate_artifact_media(canonical),
                         }
         except Exception as exc:
+            _logger.error(
+                'run.failed',
+                str_workflow_id=f'agents.{prepared.agent_id}.turn',
+                str_step_id='stream_turn',
+                str_status='failure',
+                str_error_class='transient',
+                str_error_code='STREAM_EXECUTION_FAILED',
+                str_error_message=str(exc) or 'LLM execution failed mid-stream.',
+                num_duration_ms=max(1, int((time.monotonic() - start_ts) * 1000)),
+                thread_id=str(prepared.thread.thread_id),
+            )
             yield {
                 'type': 'turn.failed',
                 'code': 'STREAM_EXECUTION_FAILED',
@@ -345,6 +359,15 @@ class TurnRunner:
         else:
             prepared.thread.save(update_fields=['updated_at'])
 
+        _logger.info(
+            'run.completed',
+            str_workflow_id=f'agents.{prepared.agent_id}.turn',
+            str_step_id='stream_turn',
+            str_status='success',
+            num_duration_ms=latency_ms,
+            thread_id=str(prepared.thread.thread_id),
+            turn_id=str(assistant_turn.id),
+        )
         completed_event: dict[str, Any] = {
             'type': 'turn.completed',
             'thread_id': str(prepared.thread.thread_id),

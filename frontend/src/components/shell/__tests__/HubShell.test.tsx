@@ -499,7 +499,7 @@ describe('HubShell', () => {
     // Switching to Coding & Artifacts starts a new thread (clears old messages & unlocks)
     fireEvent.click(screen.getByRole('button', { name: /Choose Specialized Agent/i }));
     expect(screen.getByText(/Switching agent starts a new thread/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('menuitem', { name: /09 · Coding & Artifacts/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /06 · Coding & Artifacts/i }));
 
     expect(screen.getByTestId('active-agent-label')).toHaveTextContent('Coding & Artifacts');
     expect(screen.queryByTestId('agent-lock-indicator')).not.toBeInTheDocument();

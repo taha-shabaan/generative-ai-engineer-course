@@ -11,6 +11,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _INSECURE_SECRET_PREFIXES = ('django-insecure-', 'replace-with-')
 
 
+def _resolve_secret(secret_val: str, env_val: str) -> str:
+    """Prefer SECRET_* over ENV_* fallback and normalize surrounding whitespace."""
+    return (secret_val or env_val).strip()
+
+
 class BaseBackendSettings(BaseSettings):
     """Validated runtime settings following ENV_{DOMAIN}_{KEY} / SECRET_{DOMAIN}_{KEY} conventions."""
 
@@ -78,19 +83,19 @@ class BaseBackendSettings(BaseSettings):
 
     @property
     def resolved_secret_key(self) -> str:
-        return (self.SECRET_DJANGO_KEY or self.ENV_DJANGO_SECRET_KEY).strip()
+        return _resolve_secret(self.SECRET_DJANGO_KEY, self.ENV_DJANGO_SECRET_KEY)
 
     @property
     def resolved_sentry_dsn(self) -> str:
-        return (self.SECRET_SENTRY_DSN or self.ENV_SENTRY_DSN).strip()
+        return _resolve_secret(self.SECRET_SENTRY_DSN, self.ENV_SENTRY_DSN)
 
     @property
     def resolved_s3_access_key_id(self) -> str:
-        return (self.SECRET_S3_ACCESS_KEY_ID or self.ENV_S3_ACCESS_KEY_ID).strip()
+        return _resolve_secret(self.SECRET_S3_ACCESS_KEY_ID, self.ENV_S3_ACCESS_KEY_ID)
 
     @property
     def resolved_s3_secret_access_key(self) -> str:
-        return (self.SECRET_S3_SECRET_ACCESS_KEY or self.ENV_S3_SECRET_ACCESS_KEY).strip()
+        return _resolve_secret(self.SECRET_S3_SECRET_ACCESS_KEY, self.ENV_S3_SECRET_ACCESS_KEY)
 
     @property
     def s3_is_configured(self) -> bool:
@@ -98,14 +103,17 @@ class BaseBackendSettings(BaseSettings):
 
     @property
     def resolved_workspace_encryption_key(self) -> str:
-        return (self.SECRET_WORKSPACE_ENCRYPTION_KEY or self.ENV_WORKSPACE_ENCRYPTION_KEY).strip()
+        return _resolve_secret(
+            self.SECRET_WORKSPACE_ENCRYPTION_KEY,
+            self.ENV_WORKSPACE_ENCRYPTION_KEY,
+        )
 
     @property
     def resolved_google_workspace_client_secret(self) -> str:
-        return (
-            self.SECRET_GOOGLE_WORKSPACE_CLIENT_SECRET
-            or self.ENV_GOOGLE_WORKSPACE_CLIENT_SECRET
-        ).strip()
+        return _resolve_secret(
+            self.SECRET_GOOGLE_WORKSPACE_CLIENT_SECRET,
+            self.ENV_GOOGLE_WORKSPACE_CLIENT_SECRET,
+        )
 
     @property
     def allowed_hosts_list(self) -> list[str]:
@@ -179,7 +187,7 @@ def build_postgres_database_config(
         (cfg.ENV_TEST_DATABASE_URL if is_test_run else '')
         or cfg.ENV_DATABASE_URL
         or os.environ.get('DATABASE_URL', '')
-        or os.environ.get('SUPASE_DB_URL', '')
+        or os.environ.get('SUPABASE_DB_URL', '')
     ).strip()
     if not raw_url:
         raise ImproperlyConfigured(

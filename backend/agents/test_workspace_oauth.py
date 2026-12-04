@@ -355,3 +355,145 @@ class WorkspaceTokenInjectionAndFallbackTests(APITestCase):
         )
         self.assertEqual(len(called_urls), 1)  # No new HTTP call
         self.assertIn('Guest Sandbox', captured_prompts[1])
+
+
+class RealGoogleWorkspaceOperationsTests(APITestCase):
+    def _create_connected_oauth_user(self) -> HubUser:
+        from agents.identity import OAUTH_SESSION_COOKIE_NAME, sign_oauth_session
+
+        user = HubUser.objects.create(
+            owner_type=HubUser.OWNER_OAUTH,
+            oauth_sub='sub-ws-ops-1',
+            email='ops@example.com',
+            display_name='Ops User',
+        )
+        self.client.cookies[OAUTH_SESSION_COOKIE_NAME] = sign_oauth_session(str(user.id))
+        store_workspace_tokens(
+            user,
+            refresh_token='1//refresh-ops',
+            access_token='ya29.ops-access-token',
+            expires_in=3600,
+            scopes=[
+                'https://www.googleapis.com/auth/spreadsheets',
+                'https://www.googleapis.com/auth/gmail.send',
+            ],
+            connected_email='ops@example.com',
+        )
+        return user
+
+    def test_ai_engine_workspace_read_append_sheets_and_send_gmail(self):
+        from ai_engine.workspace import (
+            append_google_sheet_row,
+            list_gmail_messages,
+            read_google_sheet,
+            send_gmail_message,
+        )
+
+        calls: list[tuple[str, str, str, dict | None]] = []
+
+        def fake_http(method: str, url: str, token: str, body: dict | None = None) -> dict:
+            calls.append((method, url, token, body))
+            if 'drive/v3/files' in url:
+                return {'files': [{'id': 'sheet_abc', 'name': 'Q4_Live_Tracker'}]}
+            if ':append' in url:
+                return {'updates': {'updatedRows': 1}}
+            if 'sheets.googleapis.com' in url and method == 'GET':
+                return {
+                    'values': [
+                        ['id', 'service', 'category', 'monthly', 'status'],
+                        ['1', 'Gemini 2.5 Flash', 'Cloud LLM', '$18', 'Active'],
+                    ]
+                }
+            if 'gmail.googleapis.com' in url and method == 'GET':
+                return {'messages': [{'id': 'm1'}]}
+            if 'gmail.googleapis.com' in url and url.endswith('/messages/send'):
+                return {'id': 'sent_123', 'labelIds': ['SENT']}
+            return {}
+
+        sheet_data = read_google_sheet('ya29.token', http_requester=fake_http)
+        self.assertEqual(sheet_data['spreadsheet_id'], 'sheet_abc')
+        self.assertEqual(sheet_data['sheet_name'], 'Q4_Live_Tracker')
+        self.assertEqual(len(sheet_data['rows']), 1)
+        self.assertEqual(sheet_data['rows'][0]['service'], 'Gemini 2.5 Flash')
+
+        append_res = append_google_sheet_row(
+            'ya29.token',
+            'sheet_abc',
+            {'id': 2, 'service': 'OpenAI', 'category': 'Cloud LLM', 'monthly': '$20', 'status': 'Active'},
+            http_requester=fake_http,
+        )
+        self.assertEqual(append_res['updates']['updatedRows'], 1)
+
+        msgs = list_gmail_messages('ya29.token', http_requester=fake_http)
+        self.assertEqual(len(msgs), 1)
+
+        sent = send_gmail_message(
+            'ya29.token',
+            to='exec@example.com',
+            subject='Weekly Summary',
+            body_text='All systems nominal.',
+            http_requester=fake_http,
+        )
+        self.assertEqual(sent['id'], 'sent_123')
+        send_call = [c for c in calls if c[1].endswith('/messages/send')][0]
+        self.assertEqual(send_call[0], 'POST')
+        self.assertIn('raw', send_call[3] or {})
+
+    def test_sheets_workspace_view_uses_real_google_sheets_when_connected_and_falls_back_when_guest(self):
+        # Guest sandbox fallback
+        guest_resp = self.client.get('/api/sheets')
+        self.assertEqual(guest_resp.status_code, 200)
+        self.assertEqual(guest_resp.json()['mode'], 'sandbox')
+
+        # Connected OAuth user -> GET / POST / PATCH / DELETE hit Google Sheets adapter
+        self._create_connected_oauth_user()
+        sheet_state = {
+            'values': [
+                ['id', 'service', 'category', 'monthly', 'status'],
+                ['1', 'Gemini 2.5 Flash', 'Cloud LLM', '$18', 'Active'],
+            ]
+        }
+
+        def fake_google_http(method: str, url: str, token: str, body: dict | None = None) -> dict:
+            self.assertEqual(token, 'ya29.ops-access-token')
+            if 'drive/v3/files' in url:
+                return {'files': [{'id': 'sheet_live_1', 'name': 'Live_Ops_Sheet'}]}
+            if ':append' in url and method == 'POST':
+                for row_vals in (body or {}).get('values', []):
+                    sheet_state['values'].append([str(v) for v in row_vals])
+                return {'updates': {'updatedRows': 1}}
+            if 'sheets.googleapis.com' in url and method == 'PUT':
+                sheet_state['values'] = [
+                    [str(v) for v in row_vals] for row_vals in (body or {}).get('values', [])
+                ]
+                return {'updatedRows': len(sheet_state['values'])}
+            if 'sheets.googleapis.com' in url and method == 'GET':
+                return dict(sheet_state)
+            return {}
+
+        with patch('agents.views.workspace_http_request', side_effect=fake_google_http):
+            get_resp = self.client.get('/api/sheets')
+            self.assertEqual(get_resp.status_code, 200)
+            self.assertEqual(get_resp.json()['mode'], 'oauth')
+            self.assertEqual(get_resp.json()['sheet_name'], 'Live_Ops_Sheet')
+            self.assertEqual(len(get_resp.json()['rows']), 1)
+
+            post_resp = self.client.post(
+                '/api/sheets',
+                {'row': {'id': 2, 'service': 'Groq', 'category': 'Cloud LLM', 'monthly': '$10', 'status': 'Active'}},
+                format='json',
+            )
+            self.assertEqual(post_resp.status_code, 201)
+            self.assertEqual(len(post_resp.json()['rows']), 2)
+
+            patch_resp = self.client.patch(
+                '/api/sheets',
+                {'row_id': '2', 'updates': {'status': 'Paused'}},
+                format='json',
+            )
+            self.assertEqual(patch_resp.status_code, 200)
+            self.assertEqual(patch_resp.json()['rows'][1]['status'], 'Paused')
+
+            del_resp = self.client.delete('/api/sheets?row_id=2')
+            self.assertEqual(del_resp.status_code, 200)
+            self.assertEqual(len(del_resp.json()['rows']), 1)

@@ -271,4 +271,51 @@ class ImageGenAndThreadLifecycleS3Tests(APITestCase):
         self.assertIn('hub/generated/img1.png', deleted_keys)
         self.assertTrue(any('meal.png' in k for k in deleted_keys))
 
+    def test_deleting_thread_deletes_linked_rag_documents_and_s3_objects_and_uses_store_helper(self):
+        from agents import multimodal
+        from agents.models import RagDocument, Thread
+        from agents.storage import S3MediaStorageAdapter
+
+        mock_client = MagicMock()
+        mock_client.generate_presigned_url.return_value = (
+            'https://test-bucket.s3.amazonaws.com/hub/rag/spec.pdf?X-Amz-Signature=sig_rag'
+        )
+        mock_client.delete_objects.return_value = {'Deleted': [{'Key': 'hub/rag/spec.pdf'}]}
+        adapter = S3MediaStorageAdapter(bucket='test-bucket', s3_client=mock_client)
+
+        pdf_bytes = b'%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n'
+        with patch('agents.storage.get_media_storage', return_value=adapter):
+            rag_resp = self.client.post(
+                '/api/rag/upload',
+                {'file': SimpleUploadedFile('spec.pdf', pdf_bytes, content_type='application/pdf')},
+                format='multipart',
+            )
+            self.assertEqual(rag_resp.status_code, 201)
+            rag_id = rag_resp.json()['id']
+
+            thread_resp = self.client.post(
+                '/api/threads',
+                {'agent_id': 'general', 'title': 'RAG Thread'},
+                format='json',
+            )
+            thread_id = thread_resp.json()['id']
+
+        thread = Thread.objects.get(thread_id=thread_id)
+        RagDocument.objects.filter(id=rag_id).update(thread=thread)
+
+        # Verify public multimodal.store_rag_document helper exists
+        self.assertTrue(callable(getattr(multimodal, 'store_rag_document', None)))
+
+        with patch('agents.storage.get_media_storage', return_value=adapter):
+            del_resp = self.client.delete(f'/api/threads/{thread_id}')
+
+        self.assertEqual(del_resp.status_code, 204)
+        self.assertFalse(Thread.objects.filter(thread_id=thread_id).exists())
+        self.assertFalse(RagDocument.objects.filter(id=rag_id).exists())
+        mock_client.delete_objects.assert_called_once()
+        deleted_keys = [
+            obj['Key'] for obj in mock_client.delete_objects.call_args.kwargs['Delete']['Objects']
+        ]
+        self.assertTrue(any('spec.pdf' in k for k in deleted_keys))
+
 
