@@ -27,6 +27,8 @@ export interface AuthMeDto {
   display_name?: string;
   email?: string;
   avatar_url?: string;
+  workspace_connected?: boolean;
+  workspace_scopes?: string[];
   quota?: {
     turns_used: number;
     turns_limit: number;
@@ -34,6 +36,20 @@ export interface AuthMeDto {
     threads_limit: number;
     window_hours: number;
   } | null;
+}
+
+export interface WorkspaceOAuthStatusDto {
+  connected: boolean;
+  mode: 'oauth' | 'sandbox';
+  can_connect: boolean;
+  scopes: string[];
+  expires_at: string | null;
+  connected_email: string | null;
+}
+
+export interface WorkspaceOAuthConnectDto {
+  auth_url: string;
+  state: string;
 }
 
 export interface ModelProfileDto {
@@ -198,6 +214,8 @@ export function mapAuthMeDto(dto: AuthMeDto): VisitorIdentity {
     displayName: dto.display_name,
     email: dto.email,
     avatarUrl: dto.avatar_url,
+    workspaceConnected: dto.workspace_connected ?? false,
+    workspaceScopes: dto.workspace_scopes ?? [],
     quota: dto.quota
       ? {
           turnsUsed: dto.quota.turns_used,

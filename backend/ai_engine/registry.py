@@ -14,6 +14,7 @@ from ai_engine.checkpoint import STRICT_RECURSION_LIMIT
 from ai_engine.context import RunContext
 from ai_engine.llm import create_chat_model, extract_chunk_text
 from ai_engine.prompts import AGENT_IDS, build_system_prompt
+from ai_engine.workspace import WorkspaceHttpRequester, build_workspace_enrichment
 
 ModelFactory = Callable[[Mapping[str, Any]], Any]
 ImageGenerator = Callable[[str, str | None], dict[str, Any]]
@@ -38,6 +39,7 @@ class _EphemeralExecution:
     rag_retriever: RagRetriever | None
     image_generator: ImageGenerator | None
     attachment_getter: AttachmentGetter | None
+    workspace_http_requester: WorkspaceHttpRequester | None = None
 
 
 def _build_langchain_messages(
@@ -113,8 +115,15 @@ class AgentRegistry:
                 web_searcher=bundle.web_searcher,
                 rag_retriever=bundle.rag_retriever,
             )
+            workspace_enrichment = build_workspace_enrichment(
+                agent_id=agent_id,
+                access_token=ctx.workspace_access_token,
+                is_guest_sandbox=ctx.is_guest_sandbox,
+                http_requester=bundle.workspace_http_requester,
+            )
+            context_blocks = [*enrichment['context_blocks'], *workspace_enrichment['context_blocks']]
             collected_artifacts: list[dict[str, Any]] = []
-            for artifact in enrichment['artifacts']:
+            for artifact in [*enrichment['artifacts'], *workspace_enrichment['artifacts']]:
                 collected_artifacts.append(artifact)
                 writer({'type': 'artifact.ready', 'artifact': artifact})
 
@@ -134,7 +143,7 @@ class AgentRegistry:
             llm = bundle.model_factory(ctx.model_profile)
             system_prompt = build_system_prompt(
                 agent_id,
-                context_blocks=enrichment['context_blocks'],
+                context_blocks=context_blocks,
                 raw_location=ctx.raw_location,
             )
             messages = _build_langchain_messages(
@@ -174,6 +183,7 @@ class AgentRegistry:
         rag_retriever: RagRetriever | None = None,
         image_generator: ImageGenerator | None = None,
         attachment_getter: AttachmentGetter | None = None,
+        workspace_http_requester: WorkspaceHttpRequester | None = None,
         recursion_limit: int = STRICT_RECURSION_LIMIT,
     ) -> Iterator[dict[str, Any]]:
         """Deterministically route to the requested Specialized Agent and stream events."""
@@ -189,6 +199,7 @@ class AgentRegistry:
             rag_retriever=rag_retriever,
             image_generator=image_generator,
             attachment_getter=attachment_getter,
+            workspace_http_requester=workspace_http_requester,
         )
         with self._lock:
             self._ephemeral_runs[run_context.run_id] = bundle

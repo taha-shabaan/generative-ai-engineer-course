@@ -1,5 +1,10 @@
 import { apiRequest } from './client';
-import { mapAuthMeDto, type AuthMeDto } from '../types/api';
+import {
+  mapAuthMeDto,
+  type AuthMeDto,
+  type WorkspaceOAuthConnectDto,
+  type WorkspaceOAuthStatusDto,
+} from '../types/api';
 import type { VisitorIdentity } from '../types/domain';
 
 export async function fetchAuthMe(): Promise<VisitorIdentity> {
@@ -19,8 +24,39 @@ export async function logoutUser(): Promise<void> {
   await apiRequest<void>('/api/auth/logout', { method: 'POST' });
 }
 
+export async function connectGoogleWorkspace(redirectUri?: string): Promise<WorkspaceOAuthConnectDto> {
+  return apiRequest<WorkspaceOAuthConnectDto>('/api/workspace/oauth/connect', {
+    method: 'POST',
+    body: redirectUri ? { redirect_uri: redirectUri } : {},
+  });
+}
+
+export async function completeGoogleWorkspaceCallback(
+  code: string,
+  state: string,
+  redirectUri?: string,
+): Promise<WorkspaceOAuthStatusDto> {
+  return apiRequest<WorkspaceOAuthStatusDto>('/api/workspace/oauth/callback', {
+    method: 'POST',
+    body: {
+      code,
+      state,
+      ...(redirectUri ? { redirect_uri: redirectUri } : {}),
+    },
+  });
+}
+
+export async function disconnectGoogleWorkspace(): Promise<WorkspaceOAuthStatusDto> {
+  return apiRequest<WorkspaceOAuthStatusDto>('/api/workspace/oauth/disconnect', {
+    method: 'POST',
+    body: {},
+  });
+}
+
 export interface OAuthCallbackParams {
   accessToken: string | null;
+  workspaceCode?: string | null;
+  workspaceState?: string | null;
   error: string | null;
   hasCallbackParams: boolean;
 }
@@ -53,6 +89,16 @@ export function extractOAuthCallbackFromUrl(hash: string, search: string): OAuth
   }
 
   const code = searchParams.get('code');
+  const state = searchParams.get('state');
+  if (code && code.trim() && state && state.trim()) {
+    return {
+      accessToken: null,
+      workspaceCode: code.trim(),
+      workspaceState: state.trim(),
+      error: null,
+      hasCallbackParams: true,
+    };
+  }
   if (code && code.trim()) {
     return {
       accessToken: null,

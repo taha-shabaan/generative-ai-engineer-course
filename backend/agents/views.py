@@ -35,6 +35,14 @@ from agents.llm_factory import stream_chat_completion
 from agents.model_catalog import get_models_catalog
 from agents.turn_runner import TurnRunner, TurnValidationError
 from agents.vector_store import extract_document_chunks, get_vector_store
+from agents.workspace_oauth import (
+    WorkspaceOAuthError,
+    build_workspace_connect_url,
+    exchange_workspace_code,
+    get_workspace_status,
+    resolve_workspace_access_token,
+    revoke_workspace_tokens,
+)
 from agents.models import (
     HubUser,
     Thread,
@@ -254,6 +262,127 @@ class AuthLogoutView(APIView):
         clear_oauth_session_cookie(response)
         clear_visitor_cookie(response)
         return response
+
+
+class WorkspaceOAuthStatusView(APIView):
+    """Return Google Workspace OAuth connection status (or Guest Sandbox fallback state)."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def get(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        return _json_response(
+            get_workspace_status(hub_user),
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+
+class WorkspaceOAuthConnectView(APIView):
+    """Initiate Google Workspace OAuth linking for a signed-in Google user."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        if hub_user.owner_type != HubUser.OWNER_OAUTH:
+            return _error_response(
+                code='UNAUTHENTICATED',
+                message='Sign in with Google before connecting Google Workspace.',
+                status=401,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        data = request.data if isinstance(request.data, dict) else {}
+        redirect_uri = str(data.get('redirect_uri') or '').strip() or None
+        try:
+            payload = build_workspace_connect_url(hub_user, redirect_uri=redirect_uri)
+        except WorkspaceOAuthError as exc:
+            return _error_response(
+                code='WORKSPACE_OAUTH_CONFIG_ERROR',
+                message=str(exc),
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+        return _json_response(payload, status=200, correlation_id=correlation_id)
+
+
+class WorkspaceOAuthCallbackView(APIView):
+    """Complete Google Workspace OAuth linking by exchanging code and storing encrypted tokens."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        if hub_user.owner_type != HubUser.OWNER_OAUTH:
+            return _error_response(
+                code='UNAUTHENTICATED',
+                message='Sign in with Google before connecting Google Workspace.',
+                status=401,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        data = request.data if isinstance(request.data, dict) else {}
+        code = str(data.get('code') or '')
+        state = str(data.get('state') or '')
+        redirect_uri = str(data.get('redirect_uri') or '').strip() or None
+        try:
+            exchange_workspace_code(
+                hub_user,
+                code=code,
+                state=state,
+                redirect_uri=redirect_uri,
+            )
+        except WorkspaceOAuthError as exc:
+            return _error_response(
+                code='WORKSPACE_OAUTH_ERROR',
+                message=str(exc),
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        return _json_response(
+            get_workspace_status(hub_user),
+            status=200,
+            correlation_id=correlation_id,
+        )
+
+
+class WorkspaceOAuthDisconnectView(APIView):
+    """Revoke and delete stored Google Workspace OAuth credentials for the signed-in user."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        if hub_user.owner_type != HubUser.OWNER_OAUTH:
+            return _error_response(
+                code='UNAUTHENTICATED',
+                message='Sign in with Google before disconnecting Google Workspace.',
+                status=401,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        revoke_workspace_tokens(hub_user)
+        return _json_response(
+            get_workspace_status(hub_user),
+            status=200,
+            correlation_id=correlation_id,
+        )
 
 
 class ThreadListCreateView(APIView):
@@ -491,6 +620,7 @@ class ChatView(APIView):
                 signed_cookie=signed_cookie,
             )
 
+        workspace_access_token = resolve_workspace_access_token(hub_user)
         runner = TurnRunner(
             catalog_provider=get_models_catalog,
             completion_streamer=stream_chat_completion,
@@ -500,6 +630,7 @@ class ChatView(APIView):
                 hub_user=hub_user,
                 payload={**data, 'agent_id': agent_id, 'message': message},
                 correlation_id=correlation_id,
+                workspace_access_token=workspace_access_token,
             )
         except TurnValidationError as exc:
             return _error_response(
@@ -692,7 +823,7 @@ class SheetsWorkspaceView(APIView):
     permission_classes = []
 
     def _serialize(self, sheet: WorkspaceSheet, hub_user: HubUser) -> dict:
-        mode = 'oauth' if hub_user.owner_type == HubUser.OWNER_OAUTH else 'sandbox'
+        mode = 'oauth' if get_workspace_status(hub_user)['connected'] else 'sandbox'
         return {
             'sheet_name': sheet.sheet_name,
             'mode': mode,

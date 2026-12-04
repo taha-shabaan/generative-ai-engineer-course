@@ -21,7 +21,7 @@ export function SheetsTab({
   theme,
   sheetName,
   sheetMode,
-  authMode,
+  authMode: _authMode,
   rows,
   isSaving,
   saveStatus,
@@ -32,7 +32,7 @@ export function SheetsTab({
   onSave,
 }: SheetsTabProps) {
   const modeLabel =
-    authMode === 'oauth' || sheetMode === 'oauth'
+    sheetMode === 'oauth'
       ? 'Private Google Drive'
       : 'Demo Sandbox Sheet';
 

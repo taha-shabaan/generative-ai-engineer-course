@@ -342,6 +342,35 @@ export function HubShell() {
                     <p className="truncate text-[11px] opacity-80">{visitor.identity.email}</p>
                   )}
                 </div>
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span>Google Workspace</span>
+                  <span
+                    data-testid="workspace-status-badge"
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                      visitor.identity.workspaceConnected
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : theme.pillIdle
+                    }`}
+                  >
+                    {visitor.identity.workspaceConnected ? 'Connected' : 'Sandbox Fallback'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={visitor.isAuthBusy}
+                  onClick={() =>
+                    void (visitor.identity?.workspaceConnected
+                      ? visitor.handleDisconnectWorkspace()
+                      : visitor.handleConnectWorkspace())
+                  }
+                  className={`flex w-full items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${theme.pillIdle}`}
+                >
+                  <span>
+                    {visitor.identity.workspaceConnected
+                      ? 'Disconnect Workspace'
+                      : 'Connect Google Workspace'}
+                  </span>
+                </button>
                 <button
                   type="button"
                   disabled={visitor.isAuthBusy}

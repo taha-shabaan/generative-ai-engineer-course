@@ -52,6 +52,13 @@ class BaseBackendSettings(BaseSettings):
     ENV_S3_PRESIGNED_TTL_SECONDS: int = Field(default=900, ge=60, le=604800)
     ENV_S3_KEY_PREFIX: str = 'hub'
 
+    ENV_WORKSPACE_ENCRYPTION_KEY: str = ''
+    SECRET_WORKSPACE_ENCRYPTION_KEY: str = ''
+    ENV_GOOGLE_WORKSPACE_CLIENT_ID: str = ''
+    ENV_GOOGLE_WORKSPACE_CLIENT_SECRET: str = ''
+    SECRET_GOOGLE_WORKSPACE_CLIENT_SECRET: str = ''
+    ENV_GOOGLE_WORKSPACE_REDIRECT_URI: str = ''
+
     @field_validator('ENV_S3_ENDPOINT_URL')
     @classmethod
     def _validate_s3_endpoint_url(cls, value: str) -> str:
@@ -88,6 +95,17 @@ class BaseBackendSettings(BaseSettings):
     @property
     def s3_is_configured(self) -> bool:
         return bool(self.ENV_S3_BUCKET.strip())
+
+    @property
+    def resolved_workspace_encryption_key(self) -> str:
+        return (self.SECRET_WORKSPACE_ENCRYPTION_KEY or self.ENV_WORKSPACE_ENCRYPTION_KEY).strip()
+
+    @property
+    def resolved_google_workspace_client_secret(self) -> str:
+        return (
+            self.SECRET_GOOGLE_WORKSPACE_CLIENT_SECRET
+            or self.ENV_GOOGLE_WORKSPACE_CLIENT_SECRET
+        ).strip()
 
     @property
     def allowed_hosts_list(self) -> list[str]:

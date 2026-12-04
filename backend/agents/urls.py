@@ -14,6 +14,10 @@ from agents.views import (
     ThreadListCreateView,
     UploadView,
     VoiceTranscribeView,
+    WorkspaceOAuthCallbackView,
+    WorkspaceOAuthConnectView,
+    WorkspaceOAuthDisconnectView,
+    WorkspaceOAuthStatusView,
 )
 
 urlpatterns = [
@@ -21,6 +25,10 @@ urlpatterns = [
     path('auth/me', AuthMeView.as_view(), name='auth-me'),
     path('auth/oauth', AuthOAuthView.as_view(), name='auth-oauth'),
     path('auth/logout', AuthLogoutView.as_view(), name='auth-logout'),
+    path('workspace/oauth/status', WorkspaceOAuthStatusView.as_view(), name='workspace-oauth-status'),
+    path('workspace/oauth/connect', WorkspaceOAuthConnectView.as_view(), name='workspace-oauth-connect'),
+    path('workspace/oauth/callback', WorkspaceOAuthCallbackView.as_view(), name='workspace-oauth-callback'),
+    path('workspace/oauth/disconnect', WorkspaceOAuthDisconnectView.as_view(), name='workspace-oauth-disconnect'),
     path('chat', ChatView.as_view(), name='chat'),
     path('upload', UploadView.as_view(), name='upload'),
     path('voice/transcribe', VoiceTranscribeView.as_view(), name='voice-transcribe'),
