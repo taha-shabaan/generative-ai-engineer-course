@@ -5,7 +5,7 @@ Unified multi-agent AI interface combining 9 specialized AI workflows and cross-
 ## Language
 
 **Specialized Agent**:
-A primary, mutually exclusive agent persona selected via the composer `+` menu (Weather, Email Report, Google Sheets, Food Vision, Image Gen, Coding).
+A primary, mutually exclusive agent persona selected via the composer `+` menu (General, Weather, Email Report, Google Sheets, Food Vision, Image Gen, Coding).
 _Avoid_: Sub-bot, tool persona, agent mode.
 
 **Capability Toggle**:
@@ -51,3 +51,15 @@ _Avoid_: Chat log, session history.
 **Turn**:
 A single request-response exchange over `/api/chat` consisting of user input, active toggles, optional attachments, selected `Model Profile`, and structured assistant response stamped with the model used.
 _Avoid_: Prompt-completion pair, call.
+
+**Run**:
+An individual agent execution attempt—either an interactive `Turn` or an asynchronous background job—tracked by a `run_id` for token accounting, USD cost capping, execution status, and observability correlation.
+_Avoid_: AgentRun, execution blob, task log.
+
+**Run Context**:
+An ephemeral, read-only execution envelope passed into the AI engine for a single `Run`, carrying identity, capabilities, and short-lived decrypted credentials that must never enter checkpoints or logs.
+_Avoid_: Global context, checkpointed secret, mutable state.
+
+**Budget Cap**:
+A hard per-user and global daily/monthly spend ceiling enforced in canonical USD before a `Run` begins (exempting zero-cost local models), with extensible display conversion into USD, EGP, and additional configured currencies.
+_Avoid_: Soft warning, turn-only limit, hardcoded currency display.
