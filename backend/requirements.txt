@@ -9,3 +9,8 @@ djangorestframework
 django-cors-headers
 uvicorn
 python-dotenv
+pydantic-settings
+whitenoise
+structlog
+sentry-sdk
+redis

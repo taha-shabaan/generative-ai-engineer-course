@@ -3,14 +3,18 @@ import os
 import time
 import uuid
 
-from django.db import transaction
+from django.conf import settings
+from django.db import connection, transaction
 from django.db.models import Q
 from django.http import StreamingHttpResponse
+import redis
 from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from agents import multimodal
+from agents.observability import sanitize_payload
 
 from agents.identity import (
     GuestQuotaExceededError,
@@ -767,4 +771,51 @@ class RagUploadView(APIView):
             status=201,
             correlation_id=correlation_id,
             signed_cookie=signed_cookie,
+        )
+
+
+def _check_postgres_health() -> dict[str, str]:
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT 1')
+            cursor.fetchone()
+        return {'status': 'ok'}
+    except Exception as exc:
+        return {'status': 'error', 'detail': str(sanitize_payload(str(exc)))}
+
+
+def _check_redis_health() -> dict[str, str]:
+    redis_url = str(getattr(settings, 'REDIS_URL', '') or '').strip()
+    if not redis_url:
+        return {'status': 'error', 'detail': 'ENV_REDIS_URL is not configured'}
+    try:
+        client = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
+        client.ping()
+        return {'status': 'ok'}
+    except Exception as exc:
+        return {'status': 'error', 'detail': str(sanitize_payload(str(exc)))}
+
+
+class HealthView(APIView):
+    """Readiness probe checking live Postgres and Redis connectivity."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        correlation_id = _correlation_id_from(request)
+        pg_check = _check_postgres_health()
+        redis_check = _check_redis_health()
+        all_ok = pg_check['status'] == 'ok' and redis_check['status'] == 'ok'
+        return _json_response(
+            {
+                'status': 'ok' if all_ok else 'unhealthy',
+                'id_correlation': correlation_id,
+                'checks': {
+                    'postgres': pg_check,
+                    'redis': redis_check,
+                },
+            },
+            status=200 if all_ok else 503,
+            correlation_id=correlation_id,
         )

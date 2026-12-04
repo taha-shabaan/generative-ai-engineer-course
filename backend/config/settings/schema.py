@@ -1,0 +1,167 @@
+from __future__ import annotations
+
+import os
+from typing import Literal
+from urllib.parse import unquote, urlparse
+
+from django.core.exceptions import ImproperlyConfigured
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_INSECURE_SECRET_PREFIXES = ('django-insecure-', 'replace-with-')
+
+
+class BaseBackendSettings(BaseSettings):
+    """Validated runtime settings following ENV_{DOMAIN}_{KEY} / SECRET_{DOMAIN}_{KEY} conventions."""
+
+    model_config = SettingsConfigDict(extra='ignore', case_sensitive=True)
+
+    ENV_ENVIRONMENT: Literal['local', 'production'] = 'local'
+    ENV_DJANGO_SECRET_KEY: str = (
+        'django-insecure-$fs@fvq=3joet=3-1rm(*h-bzoi0tm4w3gwe1m!51!kq+=5#sr'
+    )
+    SECRET_DJANGO_KEY: str = ''
+    ENV_DEBUG: bool = True
+    ENV_ALLOWED_HOSTS: str = 'localhost,127.0.0.1,testserver'
+    ENV_CORS_ALLOWED_ORIGINS: str = (
+        'http://localhost:5173,http://127.0.0.1:5173,'
+        'http://localhost:5174,http://127.0.0.1:5174'
+    )
+
+    ENV_DATABASE_URL: str = ''
+    ENV_TEST_DATABASE_URL: str = ''
+    ENV_DB_CONN_MAX_AGE: int = Field(default=0, ge=0)
+    ENV_DB_SSLMODE: str | None = None
+    ENV_DB_POOL_ENABLED: bool = True
+    ENV_DB_POOL_MIN_SIZE: int = Field(default=1, ge=1)
+    ENV_DB_POOL_MAX_SIZE: int = Field(default=10, ge=1)
+    ENV_DB_POOL_TIMEOUT: float = Field(default=30.0, gt=0)
+
+    ENV_REDIS_URL: str = ''
+    ENV_SENTRY_DSN: str = ''
+    SECRET_SENTRY_DSN: str = ''
+    ENV_LOG_LEVEL: str = 'INFO'
+
+    @model_validator(mode='after')
+    def _validate_pool_bounds(self) -> 'BaseBackendSettings':
+        if self.ENV_DB_POOL_MAX_SIZE < self.ENV_DB_POOL_MIN_SIZE:
+            raise ValueError('ENV_DB_POOL_MAX_SIZE must be >= ENV_DB_POOL_MIN_SIZE')
+        return self
+
+    @property
+    def resolved_secret_key(self) -> str:
+        return (self.SECRET_DJANGO_KEY or self.ENV_DJANGO_SECRET_KEY).strip()
+
+    @property
+    def resolved_sentry_dsn(self) -> str:
+        return (self.SECRET_SENTRY_DSN or self.ENV_SENTRY_DSN).strip()
+
+    @property
+    def allowed_hosts_list(self) -> list[str]:
+        return [h.strip() for h in self.ENV_ALLOWED_HOSTS.split(',') if h.strip()]
+
+    @property
+    def cors_allowed_origins_list(self) -> list[str]:
+        return [o.strip() for o in self.ENV_CORS_ALLOWED_ORIGINS.split(',') if o.strip()]
+
+
+class LocalBackendSettings(BaseBackendSettings):
+    """Settings schema for local development and automated test runs."""
+
+    ENV_ENVIRONMENT: Literal['local'] = 'local'
+    ENV_DEBUG: bool = True
+
+
+class ProdBackendSettings(BaseBackendSettings):
+    """Strict production settings schema that fails fast on missing or insecure config."""
+
+    ENV_ENVIRONMENT: Literal['production'] = 'production'
+    ENV_DEBUG: bool = False
+
+    @field_validator('ENV_DEBUG')
+    @classmethod
+    def _reject_debug_in_prod(cls, value: bool) -> bool:
+        if value:
+            raise ValueError('ENV_DEBUG must be false in production')
+        return value
+
+    @model_validator(mode='after')
+    def _validate_production_requirements(self) -> 'ProdBackendSettings':
+        secret = self.resolved_secret_key
+        if (
+            not secret
+            or len(secret) < 32
+            or any(secret.startswith(prefix) for prefix in _INSECURE_SECRET_PREFIXES)
+        ):
+            raise ValueError(
+                'ENV_DJANGO_SECRET_KEY (or SECRET_DJANGO_KEY) must be a strong secret >= 32 chars in production'
+            )
+
+        hosts = self.allowed_hosts_list
+        if not hosts or '*' in hosts:
+            raise ValueError(
+                'ENV_ALLOWED_HOSTS must list explicit hostnames (not empty or "*") in production'
+            )
+
+        db_parsed = urlparse(self.ENV_DATABASE_URL.strip())
+        if db_parsed.scheme not in ('postgres', 'postgresql'):
+            raise ValueError(
+                'ENV_DATABASE_URL must be a valid postgresql:// URL in production'
+            )
+
+        redis_parsed = urlparse(self.ENV_REDIS_URL.strip())
+        if redis_parsed.scheme not in ('redis', 'rediss'):
+            raise ValueError(
+                'ENV_REDIS_URL must be a valid redis:// or rediss:// URL in production'
+            )
+
+        return self
+
+
+def build_postgres_database_config(
+    cfg: BaseBackendSettings,
+    *,
+    is_test_run: bool = False,
+) -> dict[str, object]:
+    """Build Django PostgreSQL DATABASES['default'] with psycopg 3 pooling and prepare_threshold=0."""
+    raw_url = (
+        (cfg.ENV_TEST_DATABASE_URL if is_test_run else '')
+        or cfg.ENV_DATABASE_URL
+        or os.environ.get('DATABASE_URL', '')
+        or os.environ.get('SUPASE_DB_URL', '')
+    ).strip()
+    if not raw_url:
+        raise ImproperlyConfigured(
+            'ENV_DATABASE_URL is required; SQLite is prohibited by ADR-0002.'
+        )
+
+    parsed = urlparse(raw_url)
+    if parsed.scheme not in ('postgres', 'postgresql'):
+        raise ImproperlyConfigured(
+            f'Unsupported database scheme "{parsed.scheme}"; PostgreSQL is required.'
+        )
+
+    default_sslmode = (
+        'prefer' if (is_test_run and cfg.ENV_TEST_DATABASE_URL) else 'require'
+    )
+    options: dict[str, object] = {
+        'sslmode': cfg.ENV_DB_SSLMODE or default_sslmode,
+        'prepare_threshold': 0,
+    }
+    if cfg.ENV_DB_POOL_ENABLED and not is_test_run:
+        options['pool'] = {
+            'min_size': cfg.ENV_DB_POOL_MIN_SIZE,
+            'max_size': cfg.ENV_DB_POOL_MAX_SIZE,
+            'timeout': cfg.ENV_DB_POOL_TIMEOUT,
+        }
+
+    return {
+        'ENGINE': 'django.db.backends.postgresql',
+        'NAME': unquote(parsed.path.lstrip('/')) or 'postgres',
+        'USER': unquote(parsed.username or ''),
+        'PASSWORD': unquote(parsed.password or ''),
+        'HOST': parsed.hostname or 'localhost',
+        'PORT': str(parsed.port or 5432),
+        'CONN_MAX_AGE': cfg.ENV_DB_CONN_MAX_AGE,
+        'OPTIONS': options,
+    }
