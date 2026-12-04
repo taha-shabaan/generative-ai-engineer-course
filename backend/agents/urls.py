@@ -5,6 +5,7 @@ from agents.views import (
     AuthMeView,
     AuthOAuthView,
     ChatView,
+    HealthView,
     ModelsCatalogView,
     ModelsRefreshView,
     RagUploadView,
@@ -16,6 +17,7 @@ from agents.views import (
 )
 
 urlpatterns = [
+    path('health', HealthView.as_view(), name='health'),
     path('auth/me', AuthMeView.as_view(), name='auth-me'),
     path('auth/oauth', AuthOAuthView.as_view(), name='auth-oauth'),
     path('auth/logout', AuthLogoutView.as_view(), name='auth-logout'),
