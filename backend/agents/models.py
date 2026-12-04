@@ -161,12 +161,21 @@ class RagDocument(models.Model):
         on_delete=models.CASCADE,
         related_name='rag_documents',
     )
+    thread = models.ForeignKey(
+        Thread,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='rag_documents',
+    )
     name = models.CharField(max_length=255)
     pages = models.PositiveIntegerField(default=1)
     chunks = models.PositiveIntegerField(default=1)
     size = models.CharField(max_length=32, default='1 KB')
     status = models.CharField(max_length=16, choices=STATUS_CHOICES, default=STATUS_READY)
     vector_store = models.CharField(max_length=32, default='pgvector')
+    s3_key = models.CharField(max_length=512, blank=True, default='')
+    s3_uri = models.CharField(max_length=1024, blank=True, default='')
     content_chunks = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -176,4 +185,45 @@ class RagDocument(models.Model):
 
     def __str__(self) -> str:
         return f'{self.name} ({self.status})'
+
+
+class Attachment(models.Model):
+    """Staged user-uploaded binary attachment backed by canonical S3 key/URI."""
+
+    KIND_IMAGE = 'image'
+    KIND_AUDIO = 'audio'
+    KIND_DOCUMENT = 'document'
+    KIND_CHOICES = [
+        (KIND_IMAGE, 'Image'),
+        (KIND_AUDIO, 'Audio'),
+        (KIND_DOCUMENT, 'Document'),
+    ]
+
+    id = models.CharField(primary_key=True, max_length=64)
+    owner = models.ForeignKey(
+        HubUser,
+        on_delete=models.CASCADE,
+        related_name='attachments',
+    )
+    thread = models.ForeignKey(
+        Thread,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='attachments',
+    )
+    kind = models.CharField(max_length=16, choices=KIND_CHOICES, default=KIND_IMAGE)
+    filename = models.CharField(max_length=255)
+    mime_type = models.CharField(max_length=128)
+    size_bytes = models.PositiveIntegerField(default=0)
+    s3_key = models.CharField(max_length=512, blank=True, default='')
+    s3_uri = models.CharField(max_length=1024, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'attachments'
+        ordering = ['-created_at']
+
+    def __str__(self) -> str:
+        return f'{self.id}:{self.filename}'
 

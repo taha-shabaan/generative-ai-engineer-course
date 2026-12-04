@@ -19,6 +19,14 @@ REDIS_URL = _cfg.ENV_REDIS_URL
 SENTRY_DSN = _cfg.resolved_sentry_dsn
 LOG_LEVEL = _cfg.ENV_LOG_LEVEL
 
+S3_BUCKET = _cfg.ENV_S3_BUCKET.strip()
+S3_REGION = _cfg.ENV_S3_REGION.strip()
+S3_ENDPOINT_URL = _cfg.ENV_S3_ENDPOINT_URL
+S3_ACCESS_KEY_ID = _cfg.resolved_s3_access_key_id
+S3_SECRET_ACCESS_KEY = _cfg.resolved_s3_secret_access_key
+S3_PRESIGNED_TTL_SECONDS = _cfg.ENV_S3_PRESIGNED_TTL_SECONDS
+S3_KEY_PREFIX = _cfg.ENV_S3_KEY_PREFIX.strip('/')
+
 DATABASES = {
     'default': build_postgres_database_config(_cfg, is_test_run=_is_test_run),
 }

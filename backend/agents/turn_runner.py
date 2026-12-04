@@ -17,7 +17,8 @@ from agents.model_catalog import (
     get_agent_requirements,
     get_models_catalog,
 )
-from agents.models import HubUser, Thread, Turn
+from agents import multimodal
+from agents.models import Attachment, HubUser, RagDocument, Thread, Turn
 
 
 class TurnValidationError(Exception):
@@ -60,7 +61,11 @@ class PreparedTurn:
 
 
 def serialize_turn(turn: Turn) -> dict[str, Any]:
-    """Serialize a Turn ORM row into the frontend TurnDto shape."""
+    """Serialize a Turn ORM row into the frontend TurnDto shape with on-read presigned media URLs."""
+    hydrated_artifacts = [
+        multimodal.hydrate_artifact_media(item) if isinstance(item, dict) else item
+        for item in (turn.artifacts or [])
+    ]
     return {
         'id': str(turn.id),
         'role': turn.role,
@@ -70,7 +75,7 @@ def serialize_turn(turn: Turn) -> dict[str, Any]:
         'model_tier': turn.model_tier,
         'latency_ms': turn.latency_ms,
         'toggles': turn.toggles,
-        'artifacts': turn.artifacts,
+        'artifacts': hydrated_artifacts,
         'created_at': turn.created_at.isoformat(),
     }
 
@@ -197,6 +202,17 @@ class TurnRunner:
             toggles=toggles,
         )
 
+        if attachment_ids:
+            Attachment.objects.filter(owner=hub_user, id__in=attachment_ids).update(thread=thread)
+            rag_uuids: list[uuid.UUID] = []
+            for raw_id in attachment_ids:
+                try:
+                    rag_uuids.append(uuid.UUID(str(raw_id)))
+                except (ValueError, TypeError):
+                    continue
+            if rag_uuids:
+                RagDocument.objects.filter(owner=hub_user, id__in=rag_uuids).update(thread=thread)
+
         consume_turn_quota(hub_user)
 
         run_id = uuid.uuid4()
@@ -289,8 +305,12 @@ class TurnRunner:
                 elif event_type == 'artifact.ready':
                     artifact = event.get('artifact')
                     if isinstance(artifact, dict):
-                        artifacts.append(artifact)
-                        yield {'type': 'artifact.ready', 'artifact': artifact}
+                        canonical = multimodal.canonicalize_artifact_for_storage(artifact)
+                        artifacts.append(canonical)
+                        yield {
+                            'type': 'artifact.ready',
+                            'artifact': multimodal.hydrate_artifact_media(canonical),
+                        }
         except Exception as exc:
             yield {
                 'type': 'turn.failed',

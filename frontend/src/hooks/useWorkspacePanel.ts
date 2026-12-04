@@ -97,6 +97,9 @@ export function useWorkspacePanel(options: UseWorkspacePanelOptions = {}): Works
             size: dto.size,
             status: dto.status,
             active: true,
+            s3_key: dto.s3_key,
+            s3_uri: dto.s3_uri,
+            url: dto.url,
           },
           ...prev,
         ]);

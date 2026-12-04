@@ -14,6 +14,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from agents import multimodal
+from agents import storage as media_storage
+from agents.models import Attachment, HubUser, RagDocument, Thread, Turn, WorkspaceSheet, purge_langgraph_checkpoints
 from agents.observability import sanitize_payload
 
 from agents.identity import (
@@ -127,7 +129,10 @@ def _serialize_turn(turn: Turn) -> dict:
     if turn.latency_ms is not None:
         payload['latency_ms'] = turn.latency_ms
     if turn.artifacts:
-        payload['artifacts'] = turn.artifacts
+        payload['artifacts'] = [
+            multimodal.hydrate_artifact_media(item) if isinstance(item, dict) else item
+            for item in turn.artifacts
+        ]
     return payload
 
 
@@ -422,9 +427,27 @@ class ThreadDetailView(APIView):
             )
 
         tid = str(thread.thread_id)
+        s3_targets: list[str] = []
+        for att in Attachment.objects.filter(thread=thread):
+            if att.s3_uri or att.s3_key:
+                s3_targets.append(att.s3_uri or att.s3_key)
+        for doc in RagDocument.objects.filter(thread=thread):
+            if doc.s3_uri or doc.s3_key:
+                s3_targets.append(doc.s3_uri or doc.s3_key)
+        for turn in thread.turns.all():
+            for artifact in (turn.artifacts or []):
+                if isinstance(artifact, dict):
+                    key_or_uri = artifact.get('s3_uri') or artifact.get('s3_key')
+                    if key_or_uri:
+                        s3_targets.append(str(key_or_uri))
+
         with transaction.atomic():
+            Attachment.objects.filter(thread=thread).delete()
             thread.delete()
             purge_langgraph_checkpoints([tid])
+
+        if s3_targets:
+            media_storage.get_media_storage().delete_objects(s3_targets)
 
         return _json_response(
             status=204,
@@ -513,7 +536,7 @@ class UploadView(APIView):
 
     def post(self, request):
         correlation_id = _correlation_id_from(request)
-        _, signed_cookie = resolve_or_create_visitor(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
 
         uploaded = request.FILES.get('file')
         if uploaded is None:
@@ -549,6 +572,7 @@ class UploadView(APIView):
             filename=uploaded.name or 'upload.png',
             mime_type=mime_type,
             raw_bytes=raw_bytes,
+            owner=hub_user,
         )
         response = Response(dto, status=201)
         response['X-Correlation-ID'] = correlation_id
@@ -566,7 +590,7 @@ class VoiceTranscribeView(APIView):
 
     def post(self, request):
         correlation_id = _correlation_id_from(request)
-        _, signed_cookie = resolve_or_create_visitor(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
 
         audio_file = request.FILES.get('audio')
         if audio_file is None:
@@ -589,10 +613,11 @@ class VoiceTranscribeView(APIView):
             )
 
         mime_type = (audio_file.content_type or 'audio/webm').split(';')[0].strip().lower()
+        audio_filename = audio_file.name or 'voice-input.webm'
         try:
             result = multimodal.transcribe_audio(
                 audio_bytes=raw_bytes,
-                filename=audio_file.name or 'voice-input.webm',
+                filename=audio_filename,
                 mime_type=mime_type,
             )
         except multimodal.SttUnavailableError as exc:
@@ -614,7 +639,22 @@ class VoiceTranscribeView(APIView):
                 error_class='transient',
             )
 
-        response = Response(result, status=200)
+        audio_dto = multimodal.store_uploaded_image(
+            filename=audio_filename,
+            mime_type=mime_type,
+            raw_bytes=raw_bytes,
+            owner=hub_user,
+            kind=Attachment.KIND_AUDIO,
+        )
+        enriched_result = {
+            **result,
+            'attachment_id': audio_dto['id'],
+            's3_key': audio_dto['s3_key'],
+            's3_uri': audio_dto['s3_uri'],
+            'url': audio_dto['url'],
+        }
+
+        response = Response(enriched_result, status=200)
         response['X-Correlation-ID'] = correlation_id
         attach_visitor_cookie(response, signed_cookie)
         return response
@@ -748,8 +788,10 @@ class RagUploadView(APIView):
                 signed_cookie=signed_cookie,
             )
 
+        raw_pdf_bytes = uploaded_file.read()
+        uploaded_file.seek(0)
         pages, text_chunks = extract_document_chunks(uploaded_file)
-        size_label = _format_file_size(int(getattr(uploaded_file, 'size', 0) or 0))
+        size_label = _format_file_size(int(getattr(uploaded_file, 'size', 0) or len(raw_pdf_bytes)))
         requested_store = str(request.data.get('vector_store') or '').strip() or None
         store = get_vector_store(provider=requested_store)
         doc = store.index_document(
@@ -760,6 +802,24 @@ class RagUploadView(APIView):
             chunks=text_chunks,
         )
 
+        from agents.storage import get_media_storage
+
+        storage = get_media_storage()
+        s3_key = multimodal.build_media_s3_key(
+            'rag',
+            str(hub_user.id),
+            f'{doc.id}_{multimodal._sanitize_s3_filename(filename)}',
+        )
+        s3_uri = storage.put_bytes(
+            key=s3_key,
+            data=raw_pdf_bytes,
+            content_type='application/pdf',
+        )
+        doc.s3_key = s3_key
+        doc.s3_uri = s3_uri
+        doc.save(update_fields=['s3_key', 's3_uri'])
+        presigned_url = storage.generate_presigned_url(s3_uri)
+
         return _json_response(
             {
                 'id': str(doc.id),
@@ -768,6 +828,9 @@ class RagUploadView(APIView):
                 'chunks': doc.chunks,
                 'size': doc.size,
                 'status': doc.status,
+                's3_key': doc.s3_key,
+                's3_uri': doc.s3_uri,
+                'url': presigned_url,
             },
             status=201,
             correlation_id=correlation_id,

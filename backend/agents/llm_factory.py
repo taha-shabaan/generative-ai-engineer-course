@@ -45,6 +45,12 @@ def stream_chat_completion(
         raw_location=location,
     )
 
+    prefetched_attachments: dict[str, dict[str, Any]] = {}
+    for att_id in ctx.attachment_ids:
+        att = multimodal.get_uploaded_attachment(att_id)
+        if att is not None:
+            prefetched_attachments[att_id] = att
+
     return _default_registry.stream_turn(
         run_context=ctx,
         message=message,
@@ -55,6 +61,10 @@ def stream_chat_completion(
         image_generator=lambda prompt, provider=None: multimodal.generate_image_for_prompt(
             prompt=prompt,
             provider=provider or multimodal.get_configured_image_provider(),
+            thread_id=ctx.thread_id or None,
         ),
-        attachment_getter=multimodal.get_uploaded_attachment,
+        attachment_getter=lambda att_id: (
+            prefetched_attachments.get(att_id)
+            or multimodal.get_uploaded_attachment(att_id)
+        ),
     )

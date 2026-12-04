@@ -63,6 +63,9 @@ export interface Artifact {
   path?: string;
   language?: string;
   content: string;
+  s3_key?: string;
+  s3_uri?: string;
+  url?: string;
 }
 
 export interface ChatMessage {
@@ -108,6 +111,9 @@ export interface RagDoc {
   size: string;
   status: 'indexing' | 'ready' | 'failed';
   active: boolean;
+  s3_key?: string;
+  s3_uri?: string;
+  url?: string;
 }
 
 export interface CodeArtifactFile {
