@@ -91,7 +91,7 @@ export const SPECIALIZED_AGENTS: SpecializedAgentMeta[] = [
   },
   {
     id: 'coding',
-    number: '09',
+    number: '06',
     name: 'Coding & Artifacts',
     shortName: 'Coding',
     description: 'Draft multi-file code & live HTML/React previews',

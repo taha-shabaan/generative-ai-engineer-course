@@ -2,9 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [final-project 'feat/**']
+    branches: [
+       final-project, 'feat/**']
   pull_request:
-    branches: [final-project 'feat/**']
+    branches: [main, final-project, 'feat/**']
 
 jobs:
   backend:
@@ -61,3 +62,69 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
+
+  deploy-preview:
+    name: Vercel Preview Deploy
+    needs: frontend
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Vercel CLI
+        run: npm install -g vercel@68.6.0
+      - name: Pull Vercel Preview Environment
+        run: vercel pull --yes --environment=preview
+      - name: Build Project Artifacts
+        run: vercel build
+      - name: Deploy Preview to Vercel
+        id: deploy
+        run: echo "url=$(vercel deploy --prebuilt)" >> "$GITHUB_OUTPUT"
+      - name: Comment Preview URL on PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: `Vercel Preview: ${{ steps.deploy.outputs.url }}`
+            })
+
+  deploy-production:
+    name: Vercel Production Deploy
+    needs: [backend, frontend]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/final-project')
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Vercel CLI
+        run: npm install -g vercel@68.6.0
+      - name: Pull Vercel Production Environment
+        run: vercel pull --yes --environment=production
+      - name: Build Project Artifacts
+        run: vercel build --prod
+      - name: Deploy Production to Vercel
+        run: vercel deploy --prebuilt --prod
