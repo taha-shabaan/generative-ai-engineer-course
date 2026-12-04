@@ -81,14 +81,36 @@ export function CodeArtifactsTab({ theme, artifacts }: CodeArtifactsTabProps) {
         <div className={`overflow-hidden rounded-xl border ${theme.divider}`}>
           <div className="flex items-center justify-between border-b border-white/10 bg-black/20 px-3 py-2 font-mono text-[11px]">
             <span className="truncate">{activeArtifact.path || activeArtifact.title}</span>
-            <span className="text-emerald-400">sandboxed</span>
+            <div className="flex items-center gap-2">
+              {activeArtifact.url && (
+                <a
+                  href={activeArtifact.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-sky-400 underline hover:opacity-80"
+                >
+                  Open media
+                </a>
+              )}
+              <span className="text-emerald-400">sandboxed</span>
+            </div>
           </div>
-          <iframe
-            title={activeArtifact.title}
-            sandbox="allow-scripts"
-            srcDoc={activeArtifact.content}
-            className="h-64 w-full bg-white"
-          />
+          {!activeArtifact.content && activeArtifact.url ? (
+            <div className="bg-slate-950 p-4">
+              <img
+                src={activeArtifact.url}
+                alt={activeArtifact.title}
+                className="mx-auto max-h-64 rounded-lg object-contain"
+              />
+            </div>
+          ) : (
+            <iframe
+              title={activeArtifact.title}
+              sandbox="allow-scripts"
+              srcDoc={activeArtifact.content}
+              className="h-64 w-full bg-white"
+            />
+          )}
         </div>
       ) : (
         <div className={`overflow-hidden rounded-xl border ${theme.divider} bg-[#141414] text-neutral-100`}>

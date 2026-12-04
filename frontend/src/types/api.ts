@@ -157,6 +157,8 @@ export interface UploadResponseDto {
   filename: string;
   mime_type: string;
   size_bytes: number;
+  s3_key?: string;
+  s3_uri?: string;
   url?: string;
 }
 
@@ -167,12 +169,19 @@ export interface RagUploadResponseDto {
   chunks: number;
   size: string;
   status: 'indexing' | 'ready' | 'failed';
+  s3_key?: string;
+  s3_uri?: string;
+  url?: string;
 }
 
 export interface VoiceTranscribeResponseDto {
   transcript: string;
   language?: string;
   duration_ms?: number;
+  attachment_id?: string;
+  s3_key?: string;
+  s3_uri?: string;
+  url?: string;
 }
 
 export interface SheetsWorkspaceDto {

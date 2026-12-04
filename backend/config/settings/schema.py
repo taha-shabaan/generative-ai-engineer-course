@@ -42,6 +42,27 @@ class BaseBackendSettings(BaseSettings):
     SECRET_SENTRY_DSN: str = ''
     ENV_LOG_LEVEL: str = 'INFO'
 
+    ENV_S3_BUCKET: str = ''
+    ENV_S3_REGION: str = 'us-east-1'
+    ENV_S3_ENDPOINT_URL: str = ''
+    ENV_S3_ACCESS_KEY_ID: str = ''
+    SECRET_S3_ACCESS_KEY_ID: str = ''
+    ENV_S3_SECRET_ACCESS_KEY: str = ''
+    SECRET_S3_SECRET_ACCESS_KEY: str = ''
+    ENV_S3_PRESIGNED_TTL_SECONDS: int = Field(default=900, ge=60, le=604800)
+    ENV_S3_KEY_PREFIX: str = 'hub'
+
+    @field_validator('ENV_S3_ENDPOINT_URL')
+    @classmethod
+    def _validate_s3_endpoint_url(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            return ''
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+            raise ValueError('ENV_S3_ENDPOINT_URL must be an http:// or https:// URL')
+        return cleaned
+
     @model_validator(mode='after')
     def _validate_pool_bounds(self) -> 'BaseBackendSettings':
         if self.ENV_DB_POOL_MAX_SIZE < self.ENV_DB_POOL_MIN_SIZE:
@@ -55,6 +76,18 @@ class BaseBackendSettings(BaseSettings):
     @property
     def resolved_sentry_dsn(self) -> str:
         return (self.SECRET_SENTRY_DSN or self.ENV_SENTRY_DSN).strip()
+
+    @property
+    def resolved_s3_access_key_id(self) -> str:
+        return (self.SECRET_S3_ACCESS_KEY_ID or self.ENV_S3_ACCESS_KEY_ID).strip()
+
+    @property
+    def resolved_s3_secret_access_key(self) -> str:
+        return (self.SECRET_S3_SECRET_ACCESS_KEY or self.ENV_S3_SECRET_ACCESS_KEY).strip()
+
+    @property
+    def s3_is_configured(self) -> bool:
+        return bool(self.ENV_S3_BUCKET.strip())
 
     @property
     def allowed_hosts_list(self) -> list[str]:

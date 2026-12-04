@@ -88,6 +88,19 @@ export function RagDocsTab({
                   <p className="truncate text-xs font-medium">{doc.name}</p>
                   <p className={`text-[11px] ${theme.mutedText}`}>
                     {doc.pages} pgs · {doc.chunks} chunks · {doc.size} · {doc.status}
+                    {doc.url && (
+                      <>
+                        {' · '}
+                        <a
+                          href={doc.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="underline hover:opacity-80"
+                        >
+                          Open PDF
+                        </a>
+                      </>
+                    )}
                   </p>
                 </div>
               </div>
