@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from ai_engine.context import RunContext
 from agents.identity import (
     GuestQuotaExceededError,
     assert_can_start_turn,
@@ -49,6 +50,8 @@ class PreparedTurn:
     suggested_fallback: str | None
     is_turn_one: bool
     assistant_turn_id: uuid.UUID
+    run_id: uuid.UUID
+    run_context: RunContext
     agent_id: str
     message: str
     toggles: dict[str, Any]
@@ -103,7 +106,14 @@ class TurnRunner:
         self._completion_streamer = completion_streamer
         self._title_refiner = title_refiner
 
-    def prepare_turn(self, *, hub_user: HubUser, payload: dict[str, Any]) -> PreparedTurn:
+    def prepare_turn(
+        self,
+        *,
+        hub_user: HubUser,
+        payload: dict[str, Any],
+        correlation_id: str = '',
+        workspace_access_token: str | None = None,
+    ) -> PreparedTurn:
         """Validate thread, Guest Sandbox quota, and Model Profile; persist user Turn."""
         agent_id = str(payload.get('agent_id') or '').strip()
         message = str(payload.get('message') or '').strip()
@@ -189,6 +199,24 @@ class TurnRunner:
 
         consume_turn_quota(hub_user)
 
+        run_id = uuid.uuid4()
+        is_authenticated = hub_user.owner_type != HubUser.OWNER_PUBLIC
+        visitor_id = hub_user.visitor_id or str(hub_user.id)
+        run_context = RunContext(
+            run_id=str(run_id),
+            id_correlation=correlation_id,
+            thread_id=str(thread.thread_id),
+            agent_id=agent_id,
+            model_profile=model_profile,
+            visitor_id=visitor_id,
+            is_authenticated=is_authenticated,
+            is_guest_sandbox=not is_authenticated,
+            toggles=toggles,
+            attachment_ids=tuple(attachment_ids),
+            workspace_access_token=workspace_access_token,
+            raw_location=location,
+        )
+
         return PreparedTurn(
             thread=thread,
             history=history,
@@ -196,6 +224,8 @@ class TurnRunner:
             suggested_fallback=suggested_fallback,
             is_turn_one=is_turn_one,
             assistant_turn_id=uuid.uuid4(),
+            run_id=run_id,
+            run_context=run_context,
             agent_id=agent_id,
             message=message,
             toggles=toggles,
@@ -211,10 +241,28 @@ class TurnRunner:
     ) -> Iterator[dict[str, Any]]:
         """Execute completion streaming, persist assistant Turn, and yield turn events."""
         start_ts = time.monotonic()
+        run_context = prepared.run_context
+        if correlation_id and run_context.id_correlation != correlation_id:
+            run_context = RunContext(
+                run_id=run_context.run_id,
+                id_correlation=correlation_id,
+                thread_id=run_context.thread_id,
+                agent_id=run_context.agent_id,
+                model_profile=run_context.model_profile,
+                visitor_id=run_context.visitor_id,
+                is_authenticated=run_context.is_authenticated,
+                is_guest_sandbox=run_context.is_guest_sandbox,
+                toggles=run_context.toggles,
+                attachment_ids=run_context.attachment_ids,
+                workspace_access_token=run_context.workspace_access_token,
+                raw_location=run_context.raw_location,
+            )
+
         yield {
             'type': 'turn.started',
             'thread_id': str(prepared.thread.thread_id),
             'turn_id': str(prepared.assistant_turn_id),
+            'run_id': str(prepared.run_id),
             'id_correlation': correlation_id,
         }
 
@@ -223,6 +271,7 @@ class TurnRunner:
 
         try:
             for event in self._completion_streamer(
+                run_context=run_context,
                 model_profile=prepared.model_profile,
                 agent_id=prepared.agent_id,
                 message=prepared.message,

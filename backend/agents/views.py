@@ -476,6 +476,7 @@ class ChatView(APIView):
             prepared = runner.prepare_turn(
                 hub_user=hub_user,
                 payload={**data, 'agent_id': agent_id, 'message': message},
+                correlation_id=correlation_id,
             )
         except TurnValidationError as exc:
             return _error_response(
