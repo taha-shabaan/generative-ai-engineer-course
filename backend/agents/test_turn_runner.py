@@ -122,3 +122,45 @@ class TurnRunnerTests(TestCase):
         self.assertEqual([e['type'] for e in events], ['turn.started', 'turn.failed'])
         self.assertEqual(events[1]['code'], 'STREAM_EXECUTION_FAILED')
         self.assertEqual(Turn.objects.filter(role=Turn.ROLE_ASSISTANT).count(), 0)
+
+    def test_turn_runner_bridges_immutable_run_context_with_run_id_and_correlation(self):
+        from dataclasses import FrozenInstanceError
+        from ai_engine.context import RunContext
+
+        captured: dict[str, object] = {}
+
+        def fake_streamer(**kwargs):
+            captured.update(kwargs)
+            yield {'type': 'token.delta', 'delta': 'Bridged!'}
+
+        runner = TurnRunner(
+            catalog_provider=_fake_catalog,
+            completion_streamer=fake_streamer,
+        )
+        prepared = runner.prepare_turn(
+            hub_user=self.hub_user,
+            payload={
+                'agent_id': 'weather',
+                'model_id': 'gpt-4o-mini',
+                'message': 'Weather in Cairo',
+                'location': {'latitude': 30.0444, 'longitude': 31.2357},
+            },
+            correlation_id='cor_bridge_1',
+        )
+        events = list(runner.stream_turn(prepared, correlation_id='cor_bridge_1'))
+
+        self.assertEqual(events[0]['type'], 'turn.started')
+        self.assertEqual(events[0]['id_correlation'], 'cor_bridge_1')
+        self.assertTrue(events[0].get('run_id'))
+
+        run_ctx = captured.get('run_context')
+        self.assertIsInstance(run_ctx, RunContext)
+        assert isinstance(run_ctx, RunContext)
+        self.assertEqual(run_ctx.run_id, events[0]['run_id'])
+        self.assertEqual(run_ctx.id_correlation, 'cor_bridge_1')
+        self.assertEqual(run_ctx.agent_id, 'weather')
+        self.assertEqual(run_ctx.visitor_id, self.hub_user.visitor_id)
+        self.assertTrue(run_ctx.is_guest_sandbox)
+        self.assertFalse(run_ctx.is_authenticated)
+        with self.assertRaises(FrozenInstanceError):
+            run_ctx.agent_id = 'coding'  # type: ignore[misc]
