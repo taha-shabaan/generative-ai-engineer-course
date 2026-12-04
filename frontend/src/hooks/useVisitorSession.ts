@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   buildSupabaseGoogleOAuthUrl,
+  completeGoogleWorkspaceCallback,
+  connectGoogleWorkspace,
+  disconnectGoogleWorkspace,
   extractOAuthAccessTokenFromHash,
   extractOAuthCallbackFromUrl,
   fetchAuthMe,
@@ -17,6 +20,9 @@ export interface AuthApiAdapter {
   extractOAuthAccessTokenFromHash: typeof extractOAuthAccessTokenFromHash;
   extractOAuthCallbackFromUrl?: typeof extractOAuthCallbackFromUrl;
   buildSupabaseGoogleOAuthUrl: typeof buildSupabaseGoogleOAuthUrl;
+  connectGoogleWorkspace?: typeof connectGoogleWorkspace;
+  completeGoogleWorkspaceCallback?: typeof completeGoogleWorkspaceCallback;
+  disconnectGoogleWorkspace?: typeof disconnectGoogleWorkspace;
 }
 
 export interface UseVisitorSessionOptions {
@@ -31,6 +37,8 @@ export interface VisitorSessionState {
   isAuthBusy: boolean;
   handleGoogleSignIn: () => void;
   handleSignOut: () => Promise<void>;
+  handleConnectWorkspace: () => Promise<void>;
+  handleDisconnectWorkspace: () => Promise<void>;
   dismissIdentityError: () => void;
   incrementGuestTurnsUsed: (isNewThread: boolean) => void;
   refreshIdentity: () => Promise<VisitorIdentity | null>;
@@ -43,6 +51,9 @@ const DEFAULT_AUTH_API: AuthApiAdapter = {
   extractOAuthAccessTokenFromHash,
   extractOAuthCallbackFromUrl,
   buildSupabaseGoogleOAuthUrl,
+  connectGoogleWorkspace,
+  completeGoogleWorkspaceCallback,
+  disconnectGoogleWorkspace,
 };
 
 /**
@@ -83,12 +94,30 @@ export function useVisitorSession(
         ? authApi.extractOAuthCallbackFromUrl(window.location.hash, window.location.search)
         : (() => {
             const accessToken = authApi.extractOAuthAccessTokenFromHash(window.location.hash);
-            return { accessToken, error: null, hasCallbackParams: Boolean(accessToken) };
+            if (accessToken) {
+              return { accessToken, error: null, hasCallbackParams: true };
+            }
+            const sp = new URLSearchParams(window.location.search);
+            const code = sp.get('code');
+            const state = sp.get('state');
+            if (code && state) {
+              return {
+                accessToken: null,
+                workspaceCode: code,
+                workspaceState: state,
+                error: null,
+                hasCallbackParams: true,
+              };
+            }
+            return { accessToken: null, error: null, hasCallbackParams: false };
           })();
 
+      const redirectUri = `${window.location.origin}${window.location.pathname}`;
       if (callback.hasCallbackParams) {
         const cleanParams = new URLSearchParams(window.location.search);
         cleanParams.delete('code');
+        cleanParams.delete('state');
+        cleanParams.delete('scope');
         cleanParams.delete('error');
         cleanParams.delete('error_description');
         const nextSearch = cleanParams.toString();
@@ -109,6 +138,19 @@ export function useVisitorSession(
           await authApi.signInWithGoogleToken(callback.accessToken);
         } catch (err) {
           oauthError = err instanceof Error ? err.message : 'Google OAuth sign-in failed';
+          if (!cancelled) {
+            setIdentityError(oauthError);
+          }
+        }
+      } else if (callback.workspaceCode && callback.workspaceState && authApi.completeGoogleWorkspaceCallback) {
+        try {
+          await authApi.completeGoogleWorkspaceCallback(
+            callback.workspaceCode,
+            callback.workspaceState,
+            redirectUri,
+          );
+        } catch (err) {
+          oauthError = err instanceof Error ? err.message : 'Google Workspace linking failed';
           if (!cancelled) {
             setIdentityError(oauthError);
           }
@@ -162,6 +204,45 @@ export function useVisitorSession(
     }
   };
 
+  const handleConnectWorkspace = async () => {
+    if (!authApi.connectGoogleWorkspace) {
+      return;
+    }
+    setIsAuthBusy(true);
+    try {
+      const redirectUri = `${window.location.origin}${window.location.pathname}`;
+      const { auth_url } = await authApi.connectGoogleWorkspace(redirectUri);
+      window.location.assign(auth_url);
+    } catch (err) {
+      setIdentityError(err instanceof Error ? err.message : 'Unable to start Google Workspace OAuth');
+      setIsAuthBusy(false);
+    }
+  };
+
+  const handleDisconnectWorkspace = async () => {
+    if (!authApi.disconnectGoogleWorkspace) {
+      return;
+    }
+    setIsAuthBusy(true);
+    try {
+      const status = await authApi.disconnectGoogleWorkspace();
+      setIdentity((prev) =>
+        prev
+          ? {
+              ...prev,
+              workspaceConnected: status.connected,
+              workspaceScopes: status.scopes,
+            }
+          : prev,
+      );
+      setIdentityError(null);
+    } catch (err) {
+      setIdentityError(err instanceof Error ? err.message : 'Unable to disconnect Google Workspace');
+    } finally {
+      setIsAuthBusy(false);
+    }
+  };
+
   const incrementGuestTurnsUsed = useCallback((isNewThread: boolean) => {
     setIdentity((prev) =>
       prev && prev.quota
@@ -187,6 +268,8 @@ export function useVisitorSession(
     isAuthBusy,
     handleGoogleSignIn,
     handleSignOut,
+    handleConnectWorkspace,
+    handleDisconnectWorkspace,
     dismissIdentityError,
     incrementGuestTurnsUsed,
     refreshIdentity,

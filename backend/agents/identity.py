@@ -350,9 +350,12 @@ def resolve_or_create_visitor(request) -> Tuple[HubUser, Optional[str]]:
 
 def build_auth_me_payload(hub_user: HubUser) -> dict:
     """Serialize HubUser into the AuthMeDto contract."""
+    from agents.workspace_oauth import get_workspace_status
+
     is_public = hub_user.owner_type == HubUser.OWNER_PUBLIC
     threads_rel = getattr(hub_user, 'threads', None)
     threads_used = threads_rel.count() if threads_rel is not None else 0
+    workspace_status = get_workspace_status(hub_user)
 
     return {
         'owner_type': hub_user.owner_type,
@@ -360,6 +363,8 @@ def build_auth_me_payload(hub_user: HubUser) -> dict:
         'display_name': hub_user.display_name or None,
         'email': hub_user.email or None,
         'avatar_url': hub_user.avatar_url or None,
+        'workspace_connected': workspace_status['connected'],
+        'workspace_scopes': workspace_status['scopes'],
         'quota': {
             'turns_used': hub_user.turns_used_24h,
             'turns_limit': GUEST_TURNS_LIMIT,

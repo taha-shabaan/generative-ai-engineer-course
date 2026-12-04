@@ -42,6 +42,13 @@ class BaseBackendSettings(BaseSettings):
     SECRET_SENTRY_DSN: str = ''
     ENV_LOG_LEVEL: str = 'INFO'
 
+    ENV_WORKSPACE_ENCRYPTION_KEY: str = ''
+    SECRET_WORKSPACE_ENCRYPTION_KEY: str = ''
+    ENV_GOOGLE_WORKSPACE_CLIENT_ID: str = ''
+    ENV_GOOGLE_WORKSPACE_CLIENT_SECRET: str = ''
+    SECRET_GOOGLE_WORKSPACE_CLIENT_SECRET: str = ''
+    ENV_GOOGLE_WORKSPACE_REDIRECT_URI: str = ''
+
     @model_validator(mode='after')
     def _validate_pool_bounds(self) -> 'BaseBackendSettings':
         if self.ENV_DB_POOL_MAX_SIZE < self.ENV_DB_POOL_MIN_SIZE:
@@ -55,6 +62,17 @@ class BaseBackendSettings(BaseSettings):
     @property
     def resolved_sentry_dsn(self) -> str:
         return (self.SECRET_SENTRY_DSN or self.ENV_SENTRY_DSN).strip()
+
+    @property
+    def resolved_workspace_encryption_key(self) -> str:
+        return (self.SECRET_WORKSPACE_ENCRYPTION_KEY or self.ENV_WORKSPACE_ENCRYPTION_KEY).strip()
+
+    @property
+    def resolved_google_workspace_client_secret(self) -> str:
+        return (
+            self.SECRET_GOOGLE_WORKSPACE_CLIENT_SECRET
+            or self.ENV_GOOGLE_WORKSPACE_CLIENT_SECRET
+        ).strip()
 
     @property
     def allowed_hosts_list(self) -> list[str]:

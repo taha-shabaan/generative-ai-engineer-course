@@ -53,6 +53,8 @@ export interface VisitorIdentity {
   displayName?: string;
   email?: string;
   avatarUrl?: string;
+  workspaceConnected?: boolean;
+  workspaceScopes?: string[];
   quota: GuestSandboxQuota | null;
 }
 

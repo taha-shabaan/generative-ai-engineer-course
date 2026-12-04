@@ -48,6 +48,29 @@ class HubUser(models.Model):
         return f'{self.owner_type}:{self.visitor_id or self.oauth_sub or self.id}'
 
 
+class WorkspaceOAuthCredential(models.Model):
+    """Encrypted Google Workspace OAuth refresh/access tokens stored separately from Supabase identity."""
+
+    owner = models.OneToOneField(
+        HubUser,
+        on_delete=models.CASCADE,
+        related_name='workspace_credential',
+    )
+    encrypted_refresh_token = models.TextField(blank=True, default='')
+    encrypted_access_token = models.TextField(blank=True, default='')
+    granted_scopes = models.JSONField(default=list, blank=True)
+    token_expires_at = models.DateTimeField(null=True, blank=True)
+    connected_email = models.EmailField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'workspace_oauth_credentials'
+
+    def __str__(self) -> str:
+        return f'workspace_cred:{self.owner_id}'
+
+
 class Thread(models.Model):
     """Persistent conversation thread bound to one Specialized Agent and shared with LangGraph."""
 
