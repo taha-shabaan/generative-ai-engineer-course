@@ -16,6 +16,7 @@ from django.db.models import F
 from django.utils import timezone
 
 from agents.models import HubUser, Thread
+from agents.queries.thread_summary import merge_thread_summaries
 
 VISITOR_COOKIE_NAME = 'hub_visitor_id'
 VISITOR_COOKIE_MAX_AGE = 30 * 24 * 60 * 60  # 30 days
@@ -257,6 +258,7 @@ def authenticate_and_merge_oauth(request, token: str) -> Tuple[HubUser, int]:
                 ).first()
                 if guest_user is not None and guest_user.id != oauth_user.id:
                     merged_count = Thread.objects.filter(owner=guest_user).update(owner=oauth_user)
+                    merge_thread_summaries(source_owner=guest_user, target_owner=oauth_user)
                     guest_user.delete()
 
     return oauth_user, merged_count

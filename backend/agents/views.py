@@ -47,6 +47,10 @@ from agents.identity import (
 )
 from agents.llm_factory import stream_chat_completion
 from agents.model_catalog import get_models_catalog
+from agents.queries.thread_summary import (
+    query_thread_summaries,
+    sync_thread_summary_header,
+)
 from agents.turn_runner import TurnRunner, TurnValidationError, serialize_turn
 from agents.workspace_oauth import (
     WorkspaceOAuthError,
@@ -153,6 +157,28 @@ def _serialize_thread(thread: Thread, include_turns: bool = True) -> dict:
     }
     if include_turns:
         payload['turns'] = [_serialize_turn(turn) for turn in thread.turns.all()]
+    return payload
+
+
+def _serialize_thread_summary(summary, turns: list[dict] | None = None) -> dict:
+    owner = summary.owner
+    is_public = owner.owner_type == HubUser.OWNER_PUBLIC
+    owner_id = owner.visitor_id if is_public and owner.visitor_id else str(owner.id)
+    payload = {
+        'id': str(summary.thread_id),
+        'title': summary.title,
+        'is_title_custom': summary.is_title_custom,
+        'agent_id': summary.agent_id,
+        'owner_type': owner.owner_type,
+        'owner_id': owner_id,
+        'is_pinned': summary.is_pinned,
+        'turn_count': summary.turn_count,
+        'last_message_preview': summary.last_message_preview,
+        'created_at': summary.created_at.isoformat(),
+        'updated_at': summary.updated_at.isoformat(),
+    }
+    if turns is not None:
+        payload['turns'] = turns
     return payload
 
 
@@ -378,7 +404,7 @@ class WorkspaceOAuthDisconnectView(APIView):
 
 
 class ThreadListCreateView(APIView):
-    """List caller-scoped threads (with ?q= ILIKE search) or create a new Thread."""
+    """List caller-scoped ThreadSummaries (hybrid search) or create a new Thread."""
 
     authentication_classes = []
     permission_classes = []
@@ -386,19 +412,31 @@ class ThreadListCreateView(APIView):
     def get(self, request):
         correlation_id = _correlation_id_from(request)
         hub_user, signed_cookie = resolve_or_create_visitor(request)
-        queryset = Thread.objects.filter(owner=hub_user).select_related('owner').prefetch_related('turns')
-
         agent_id = request.query_params.get('agent_id', '').strip()
-        if agent_id:
-            queryset = queryset.filter(agent_id=agent_id)
-
         query = request.query_params.get('q', '').strip()
-        if query:
-            queryset = queryset.filter(
-                Q(title__icontains=query) | Q(turns__content__icontains=query)
-            ).distinct()
+        include_turns = request.query_params.get('include_turns', '').strip().lower() in ('true', '1')
 
-        threads = [_serialize_thread(thread) for thread in queryset.order_by('-is_pinned', '-updated_at')]
+        summaries = list(
+            query_thread_summaries(
+                owner=hub_user,
+                agent_id=agent_id,
+                query=query,
+            )
+        )
+
+        turns_by_thread: dict = {}
+        if include_turns and summaries:
+            thread_ids = [s.thread_id for s in summaries]
+            for turn in Turn.objects.filter(thread_id__in=thread_ids).order_by('created_at', 'id'):
+                turns_by_thread.setdefault(turn.thread_id, []).append(_serialize_turn(turn))
+
+        threads = [
+            _serialize_thread_summary(
+                summary,
+                turns=turns_by_thread.get(summary.thread_id, []) if include_turns else None,
+            )
+            for summary in summaries
+        ]
         return _json_response(
             {'threads': threads},
             status=200,
@@ -442,6 +480,7 @@ class ThreadListCreateView(APIView):
             title=title[:255],
             is_title_custom=is_title_custom,
         )
+        sync_thread_summary_header(thread)
         return _json_response(
             _serialize_thread(thread),
             status=201,
@@ -527,6 +566,7 @@ class ThreadDetailView(APIView):
             update_fields.append('is_pinned')
 
         thread.save(update_fields=update_fields)
+        sync_thread_summary_header(thread)
         return _json_response(
             _serialize_thread(thread),
             status=200,

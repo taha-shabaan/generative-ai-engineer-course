@@ -16,6 +16,7 @@ from agents.budget import (
 )
 from agents.model_catalog import get_models_catalog
 from agents.models import Attachment, HubUser, RagDocument, Run, Thread, WorkspaceSheet, purge_langgraph_checkpoints
+from agents.queries.thread_summary import delete_thread_summary
 from agents.observability import get_logger
 from agents.tasks import process_rag_document_task, send_bulk_email_report_task
 from agents.vector_store import get_vector_store
@@ -69,6 +70,7 @@ def delete_thread_with_media(thread: Thread) -> None:
         Attachment.objects.filter(thread=thread).delete()
         RagDocument.objects.filter(thread=thread).delete()
         thread.delete()
+        delete_thread_summary(tid)
         purge_langgraph_checkpoints([tid])
 
     if s3_targets:

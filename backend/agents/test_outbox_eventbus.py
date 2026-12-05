@@ -361,7 +361,7 @@ class FanOutIdempotencyAndDeadLetterTests(TestCase):
                 result = sweep_outbox_events()
             self.assertEqual(result['dispatched'], 1)
             dispatched_consumers = {call.kwargs['consumer_name'] for call in mock_delay.call_args_list}
-            self.assertEqual(dispatched_consumers, {'consumer_a', 'consumer_b'})
+            self.assertTrue({'consumer_a', 'consumer_b'}.issubset(dispatched_consumers))
 
             # Deliver consumer_a twice (second must be idempotent no-op) and consumer_b once
             self.assertEqual(consume_outbox_event(event_id=outbox.event_id, consumer_name='consumer_a'), 'processed')

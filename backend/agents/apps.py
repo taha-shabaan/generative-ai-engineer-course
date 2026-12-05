@@ -6,3 +6,6 @@ class AgentsConfig(AppConfig):
 
     def ready(self) -> None:
         import agents.checks  # noqa: F401
+        from agents.events.thread_summary_consumers import register_thread_summary_consumers
+
+        register_thread_summary_consumers()
