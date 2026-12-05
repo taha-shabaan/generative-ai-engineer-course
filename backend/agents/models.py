@@ -2,6 +2,8 @@ import uuid
 from collections.abc import Sequence
 from decimal import Decimal
 
+from django.contrib.postgres.indexes import GinIndex
+from django.contrib.postgres.search import SearchVectorField
 from django.db import connection, models
 from django.utils import timezone
 
@@ -99,6 +101,7 @@ class Thread(models.Model):
     is_title_custom = models.BooleanField(default=False)
     is_pinned = models.BooleanField(default=False)
     last_model_profile_id = models.CharField(max_length=128, blank=True, default='')
+    aggregate_version = models.PositiveIntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -499,5 +502,36 @@ class DeadLetterEvent(models.Model):
 
     def __str__(self) -> str:
         return f'{self.consumer_name}:{self.event_type}:{self.status}'
+
+
+class ThreadSummary(models.Model):
+    """Denormalized, GIN-indexed Thread Summary read projection for fast sidebar listing and search."""
+
+    thread_id = models.UUIDField(primary_key=True, editable=False)
+    owner = models.ForeignKey(HubUser, on_delete=models.CASCADE, related_name='thread_summaries')
+    agent_id = models.CharField(max_length=32, choices=Thread.AGENT_CHOICES, default=Thread.AGENT_GENERAL)
+    title = models.CharField(max_length=255, default='New chat')
+    is_title_custom = models.BooleanField(default=False)
+    is_pinned = models.BooleanField(default=False)
+    turn_count = models.PositiveIntegerField(default=0)
+    last_message_preview = models.TextField(blank=True, default='')
+    search_text = models.TextField(blank=True, default='')
+    search_vector = SearchVectorField(null=True, blank=True)
+    last_aggregate_version = models.PositiveIntegerField(default=0)
+    last_occurred_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'thread_summaries'
+        ordering = ['-is_pinned', '-updated_at']
+        indexes = [
+            models.Index(fields=['owner', '-is_pinned', '-updated_at']),
+            GinIndex(fields=['search_vector'], name='idx_thread_summary_search_vec'),
+        ]
+
+    def __str__(self) -> str:
+        return f'{self.thread_id} ({self.title})'
+
 
 

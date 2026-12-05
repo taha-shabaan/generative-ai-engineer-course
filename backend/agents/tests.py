@@ -163,6 +163,9 @@ class ThreadEndpointsTests(APITestCase):
         t2 = Thread.objects.create(owner=visitor, agent_id='weather', title='Alexandria Trip')
         Turn.objects.create(thread=t2, role='assistant', content='Sunny 26C with light breeze.')
 
+        from django.core.management import call_command
+        call_command('rebuild_read_models')
+
         by_title = self.client.get('/api/threads?q=django')
         self.assertEqual(by_title.status_code, 200)
         self.assertEqual([t['id'] for t in by_title.json()['threads']], [str(t1.thread_id)])
