@@ -265,7 +265,11 @@ class ImageGenAndThreadLifecycleS3Tests(APITestCase):
             ],
         )
 
-        with patch('agents.storage.get_media_storage', return_value=adapter):
+        from agents.events.bus import use_eager_event_bus
+        with (
+            patch('agents.storage.get_media_storage', return_value=adapter),
+            use_eager_event_bus(True),
+        ):
             del_resp = self.client.delete(f'/api/threads/{thread_id}')
 
         self.assertEqual(del_resp.status_code, 204)
@@ -316,7 +320,11 @@ class ImageGenAndThreadLifecycleS3Tests(APITestCase):
         # Verify public multimodal.store_rag_document helper exists
         self.assertTrue(callable(getattr(multimodal, 'store_rag_document', None)))
 
-        with patch('agents.storage.get_media_storage', return_value=adapter):
+        from agents.events.bus import use_eager_event_bus
+        with (
+            patch('agents.storage.get_media_storage', return_value=adapter),
+            use_eager_event_bus(True),
+        ):
             del_resp = self.client.delete(f'/api/threads/{thread_id}')
 
         self.assertEqual(del_resp.status_code, 204)

@@ -125,7 +125,15 @@ def sync_thread_summary_header(thread: Thread) -> ThreadSummary:
             updated_at=thread.updated_at,
         )
     else:
-        update_fields = ['owner_id', 'agent_id', 'title', 'is_title_custom', 'is_pinned', 'updated_at']
+        update_fields = [
+            'owner_id',
+            'agent_id',
+            'title',
+            'is_title_custom',
+            'is_pinned',
+            'last_aggregate_version',
+            'updated_at',
+        ]
         existing.owner_id = thread.owner_id
         existing.agent_id = thread.agent_id
         if existing.title != thread.title:
@@ -137,6 +145,10 @@ def sync_thread_summary_header(thread: Thread) -> ThreadSummary:
         existing.title = thread.title
         existing.is_title_custom = thread.is_title_custom
         existing.is_pinned = thread.is_pinned
+        existing.last_aggregate_version = max(
+            existing.last_aggregate_version or 1,
+            getattr(thread, 'aggregate_version', 1) or 1,
+        )
         existing.updated_at = thread.updated_at
         existing.save(update_fields=update_fields)
         summary = existing
