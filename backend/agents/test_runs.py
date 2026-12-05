@@ -335,12 +335,18 @@ class ScheduledMaintenanceTasksTests(TestCase):
 
         mock_storage = MagicMock()
         mock_storage.delete_objects.return_value = 3
-        with patch('agents.storage.get_media_storage', return_value=mock_storage):
+        from agents.events.bus import use_eager_event_bus
+
+        with (
+            use_eager_event_bus(True),
+            self.captureOnCommitCallbacks(execute=True),
+            patch('agents.storage.get_media_storage', return_value=mock_storage),
+        ):
             summary = cleanup_expired_guest_sandboxes(ttl_days=14)
 
         self.assertEqual(summary['deleted_users'], 1)
         self.assertEqual(summary['deleted_threads'], 1)
-        self.assertEqual(summary['deleted_s3_objects'], 3)
+        self.assertEqual(summary['queued_s3_objects'], 3)
         self.assertFalse(HubUser.objects.filter(id=expired_guest.id).exists())
         self.assertTrue(HubUser.objects.filter(id=active_guest.id).exists())
         self.assertTrue(HubUser.objects.filter(id=oauth_user.id).exists())

@@ -338,47 +338,30 @@ def prune_stale_langgraph_checkpoints(*, retention_days: int = 30) -> dict[str, 
 
 @shared_task(name='agents.tasks.cleanup_expired_guest_sandboxes')
 def cleanup_expired_guest_sandboxes(*, ttl_days: int = 14) -> dict[str, int]:
-    """Delete expired Guest Sandbox visitors (inactive > ttl_days), their checkpoints, and S3 objects."""
+    """Delete expired Guest Sandbox visitors (inactive > ttl_days), checkpoints, and queue S3 cleanup."""
+    from agents.commands import CleanupExpiredGuestSandboxesCommand
+
     task_id = f'beat_{uuid.uuid4().hex[:12]}'
-    bind_run_context(run_id=task_id, id_correlation=f'cor_{task_id}')
+    corr_id = f'cor_{task_id}'
+    bind_run_context(run_id=task_id, id_correlation=corr_id)
     try:
-        cutoff = timezone.now() - timedelta(days=max(1, int(ttl_days)))
-        expired_users = list(
-            HubUser.objects.filter(owner_type=HubUser.OWNER_PUBLIC, last_active_at__lt=cutoff)
+        result = CleanupExpiredGuestSandboxesCommand().execute(
+            ttl_days=ttl_days,
+            id_correlation=corr_id,
         )
-        if not expired_users:
-            return {'deleted_users': 0, 'deleted_threads': 0, 'deleted_s3_objects': 0}
-
-        user_ids = [u.id for u in expired_users]
-        threads = list(Thread.objects.filter(owner_id__in=user_ids).prefetch_related('turns'))
-        thread_ids = [str(t.thread_id) for t in threads]
-
-        s3_targets = media_storage.collect_s3_targets(
-            attachments=Attachment.objects.filter(owner_id__in=user_ids),
-            rag_documents=RagDocument.objects.filter(owner_id__in=user_ids),
-            turns=[turn for thread in threads for turn in thread.turns.all()],
-        )
-
-        with transaction.atomic():
-            if thread_ids:
-                purge_langgraph_checkpoints(thread_ids)
-            deleted_count, _ = HubUser.objects.filter(id__in=user_ids).delete()
-
-        deleted_s3 = 0
-        if s3_targets:
-            deleted_s3 = media_storage.get_media_storage().delete_objects(s3_targets)
-
-        _logger.info(
-            'maintenance.guest_sandbox.cleaned',
-            deleted_users=len(user_ids),
-            deleted_threads=len(thread_ids),
-            deleted_s3_objects=deleted_s3,
-            cascade_rows=deleted_count,
-        )
+        queued_s3 = len(result['s3_targets'])
+        if result['deleted_users']:
+            _logger.info(
+                'maintenance.guest_sandbox.cleaned',
+                deleted_users=result['deleted_users'],
+                deleted_threads=result['deleted_threads'],
+                queued_s3_objects=queued_s3,
+                cascade_rows=result['cascade_rows'],
+            )
         return {
-            'deleted_users': len(user_ids),
-            'deleted_threads': len(thread_ids),
-            'deleted_s3_objects': deleted_s3,
+            'deleted_users': result['deleted_users'],
+            'deleted_threads': result['deleted_threads'],
+            'queued_s3_objects': queued_s3,
         }
     finally:
         clear_run_context()
