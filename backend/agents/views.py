@@ -55,7 +55,7 @@ from agents.identity import (
 )
 from agents.llm_factory import stream_chat_completion
 from agents.model_catalog import get_models_catalog
-from agents.queries.thread_summary import query_thread_summaries
+from agents.queries.thread_summary import fetch_turns_for_threads, query_thread_summaries
 from agents.turn_runner import TurnRunner, TurnValidationError, serialize_turn
 from agents.workspace_oauth import (
     WorkspaceOAuthError,
@@ -435,9 +435,11 @@ class ThreadListCreateView(APIView):
 
         turns_by_thread: dict = {}
         if include_turns and summaries:
-            thread_ids = [s.thread_id for s in summaries]
-            for turn in Turn.objects.filter(thread_id__in=thread_ids).order_by('created_at', 'id'):
-                turns_by_thread.setdefault(turn.thread_id, []).append(_serialize_turn(turn))
+            raw_turns = fetch_turns_for_threads([s.thread_id for s in summaries])
+            turns_by_thread = {
+                tid: [_serialize_turn(turn) for turn in turns]
+                for tid, turns in raw_turns.items()
+            }
 
         threads = [
             _serialize_thread_summary(

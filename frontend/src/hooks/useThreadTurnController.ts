@@ -338,6 +338,8 @@ export function useThreadTurnController(
     setThreadActionError(null);
     setThreads((prev) => prev.filter((thread) => thread.id !== threadId));
     if (activeThreadId === threadId) {
+      hydrationRequestIdRef.current += 1;
+      setIsThreadLoading(false);
       setActiveThreadId(null);
     }
 
@@ -357,6 +359,9 @@ export function useThreadTurnController(
     if (!effectiveMessage || isStreaming || compatibilityIssue || !activeModel) {
       return;
     }
+
+    hydrationRequestIdRef.current += 1;
+    setIsThreadLoading(false);
 
     const isNewThread = !activeThread;
     let currentThreadId = activeThread ? activeThread.id : `temp_${Date.now()}`;

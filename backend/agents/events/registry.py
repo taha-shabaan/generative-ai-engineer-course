@@ -63,6 +63,7 @@ class TurnCompletedPayload(_StrictPayloadModel):
     agent_id: str = Field(min_length=1)
     role: str = Field(min_length=1)
     content_preview: str = ''
+    turn_contents: list[str] = Field(default_factory=list)
     turn_count: int | None = Field(default=None, ge=0)
     model_profile_id: str = ''
     aggregate_version: int = Field(default=1, ge=1)

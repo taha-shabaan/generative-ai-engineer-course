@@ -404,6 +404,7 @@ class OutboxEvent(models.Model):
     schema_version = models.CharField(max_length=16, default='1.0.0')
     aggregate_type = models.CharField(max_length=64)
     aggregate_id = models.CharField(max_length=128, db_index=True)
+    aggregate_version = models.PositiveIntegerField(null=True, blank=True)
     id_correlation = models.CharField(max_length=128, db_index=True)
     payload = models.JSONField(default=dict, blank=True)
     occurred_at = models.DateTimeField(default=timezone.now, db_index=True)

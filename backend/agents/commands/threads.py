@@ -7,7 +7,7 @@ from datetime import timedelta
 from typing import Any
 
 from django.db import transaction
-from django.db.models import F, Q
+from django.db.models import F
 from django.utils import timezone
 
 from agents import storage as media_storage
@@ -17,10 +17,10 @@ from agents.models import (
     HubUser,
     RagDocument,
     Thread,
-    ThreadSummary,
     purge_langgraph_checkpoints,
 )
 from agents.queries.thread_summary import (
+    delete_thread_summaries_for_threads,
     delete_thread_summary,
     merge_thread_summaries,
     sync_thread_summary_header,
@@ -277,27 +277,19 @@ class CleanupExpiredGuestSandboxesCommand:
         event_bus: EventBus | None = None,
     ) -> dict[str, Any]:
         cutoff = timezone.now() - timedelta(days=max(1, int(ttl_days)))
+        expired_users_qs = HubUser.objects.filter(
+            owner_type=HubUser.OWNER_PUBLIC,
+            last_active_at__lt=cutoff,
+        )
 
         if dry_run:
-            expired_user_ids = list(
-                HubUser.objects.filter(
-                    owner_type=HubUser.OWNER_PUBLIC,
-                    last_active_at__lt=cutoff,
-                ).values_list('id', flat=True)
-            )
-            expired_thread_ids = (
-                [
-                    str(tid)
-                    for tid in Thread.objects.filter(owner_id__in=expired_user_ids).values_list(
-                        'thread_id', flat=True
-                    )
-                ]
-                if expired_user_ids
-                else []
+            user_ids = list(expired_users_qs.values_list('id', flat=True))
+            thread_count = (
+                Thread.objects.filter(owner_id__in=user_ids).count() if user_ids else 0
             )
             return {
-                'deleted_users': len(expired_user_ids),
-                'deleted_threads': len(expired_thread_ids),
+                'deleted_users': len(user_ids),
+                'deleted_threads': thread_count,
                 's3_targets': [],
                 'cascade_rows': 0,
                 'dry_run': True,
@@ -305,12 +297,7 @@ class CleanupExpiredGuestSandboxesCommand:
 
         bus = event_bus or get_event_bus()
         with transaction.atomic():
-            expired_users = list(
-                HubUser.objects.select_for_update().filter(
-                    owner_type=HubUser.OWNER_PUBLIC,
-                    last_active_at__lt=cutoff,
-                )
-            )
+            expired_users = list(expired_users_qs.select_for_update())
             if not expired_users:
                 return {
                     'deleted_users': 0,
@@ -333,10 +320,7 @@ class CleanupExpiredGuestSandboxesCommand:
             if thread_ids:
                 purge_langgraph_checkpoints(thread_ids)
 
-            summary_filter = Q(owner_id__in=user_ids)
-            if thread_ids:
-                summary_filter |= Q(thread_id__in=thread_ids)
-            ThreadSummary.objects.filter(summary_filter).delete()
+            delete_thread_summaries_for_threads(owner_ids=user_ids, thread_ids=thread_ids)
 
             cascade_rows, _ = HubUser.objects.filter(id__in=user_ids).delete()
 

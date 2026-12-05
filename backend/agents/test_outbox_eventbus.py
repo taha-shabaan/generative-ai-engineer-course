@@ -555,7 +555,8 @@ class ReplayDlqCommandTests(TestCase):
             self.assertIsNotNone(dlq2.replayed_at)
             self.assertEqual(replayed, [('s3_cleanup', ev1.event_id), ('summary_updater', ev2.event_id)])
 
-        # 3. Non-eager mode dispatches to Celery task rather than running inline
+        # 3. Non-eager mode dispatches to Celery task rather than running inline,
+        #    and leaves DLQ status OPEN until consume_outbox_event succeeds.
         with (
             use_eager_event_bus(False),
             patch('agents.tasks.consume_outbox_event_task.delay') as delay_mock,
@@ -567,7 +568,26 @@ class ReplayDlqCommandTests(TestCase):
                 consumer_name='other_failed_consumer',
             )
             dlq1_sibling.refresh_from_db()
+            self.assertEqual(dlq1_sibling.status, DeadLetterEvent.STATUS_OPEN)
+            self.assertIsNone(dlq1_sibling.replayed_at)
+            self.assertIn('Queued 1 DeadLetterEvent row(s) for replay.', out3.getvalue())
+
+        # Once the queued consumer actually runs and succeeds, DLQ row becomes STATUS_REPLAYED
+        from agents.events.bus import ConsumeStatus, consume_outbox_event
+
+        with temporary_consumer(
+            'agents.thread.deleted',
+            'other_failed_consumer',
+            lambda env: replayed.append(('other_failed', env.event_id)),
+        ):
+            status = consume_outbox_event(
+                event_id=ev1.event_id,
+                consumer_name='other_failed_consumer',
+            )
+            self.assertEqual(status, ConsumeStatus.PROCESSED)
+            dlq1_sibling.refresh_from_db()
             self.assertEqual(dlq1_sibling.status, DeadLetterEvent.STATUS_REPLAYED)
+            self.assertIsNotNone(dlq1_sibling.replayed_at)
 
     def test_dlq_sanitizes_error_message_and_prune_preserves_open_dlq(self):
         from datetime import timedelta

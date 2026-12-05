@@ -4,16 +4,15 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from django.contrib.postgres.search import SearchVector
 from django.db.models import Q
 
 from agents.events.bus import register_consumer
 from agents.events.registry import DomainEventEnvelope
 from agents.models import Thread, ThreadSummary
 from agents.queries.thread_summary import (
-    SEARCH_VECTOR_CONFIG,
     build_message_preview,
     build_search_text,
+    build_search_vector,
 )
 
 THREAD_SUMMARY_CONSUMER = 'thread_summary'
@@ -38,7 +37,7 @@ def _is_stale_update(
 
 def _refresh_search_vector(thread_id) -> None:
     ThreadSummary.objects.filter(thread_id=thread_id).update(
-        search_vector=SearchVector('title', 'search_text', config=SEARCH_VECTOR_CONFIG)
+        search_vector=build_search_vector()
     )
 
 
@@ -56,7 +55,6 @@ def handle_thread_created(envelope: DomainEventEnvelope) -> None:
         return
 
     title = payload.get('title') or 'New chat'
-    search_text = build_search_text(title, [])
     ThreadSummary.objects.update_or_create(
         thread_id=thread_id,
         defaults={
@@ -65,7 +63,7 @@ def handle_thread_created(envelope: DomainEventEnvelope) -> None:
             'title': title,
             'is_title_custom': bool(payload.get('is_title_custom', False)),
             'is_pinned': bool(payload.get('is_pinned', False)),
-            'search_text': search_text,
+            'search_text': '',
             'last_aggregate_version': agg_version,
             'last_occurred_at': envelope.occurred_at,
             'created_at': envelope.occurred_at,
@@ -89,11 +87,7 @@ def handle_thread_updated(envelope: DomainEventEnvelope) -> None:
     update_fields = ['last_aggregate_version', 'last_occurred_at', 'updated_at']
     if payload.get('title') is not None:
         summary.title = payload['title']
-        summary.search_text = build_search_text(
-            summary.title,
-            [summary.search_text] if summary.search_text else [],
-        )
-        update_fields.extend(['title', 'search_text'])
+        update_fields.append('title')
     if payload.get('is_pinned') is not None:
         summary.is_pinned = bool(payload['is_pinned'])
         update_fields.append('is_pinned')
@@ -129,16 +123,14 @@ def handle_threads_merged(envelope: DomainEventEnvelope) -> None:
     source_owner_id = payload['source_owner_id']
     target_owner_id = payload['target_owner_id']
     merged_thread_ids = payload.get('merged_thread_ids') or []
-    agg_version = int(payload.get('aggregate_version', 1))
 
     qs = ThreadSummary.objects.filter(owner_id=source_owner_id)
     if merged_thread_ids:
         qs = ThreadSummary.objects.filter(
             Q(thread_id__in=merged_thread_ids) | Q(owner_id=source_owner_id)
         )
-    qs.filter(last_aggregate_version__lte=agg_version).update(
+    qs.update(
         owner_id=target_owner_id,
-        last_aggregate_version=agg_version,
         last_occurred_at=envelope.occurred_at,
         updated_at=envelope.occurred_at,
     )
@@ -172,9 +164,18 @@ def handle_turn_completed(envelope: DomainEventEnvelope) -> None:
 
     if preview:
         summary.last_message_preview = preview
+
+    raw_turn_contents = payload.get('turn_contents')
+    if raw_turn_contents:
+        new_contents = [str(content) for content in raw_turn_contents if str(content).strip()]
+    elif payload.get('content_preview'):
+        new_contents = [str(payload['content_preview'])]
+    else:
+        new_contents = []
+
+    if new_contents:
         summary.search_text = build_search_text(
-            summary.search_text or summary.title,
-            [payload.get('content_preview', '')],
+            [summary.search_text, *new_contents] if summary.search_text else new_contents
         )
 
     summary.last_aggregate_version = agg_version

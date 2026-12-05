@@ -650,4 +650,207 @@ describe('useThreadTurnController', () => {
     expect(result.current.threads[0].messagesLoaded).toBe(true);
     expect(result.current.threads[0].messages).toHaveLength(2);
   });
+
+  it('cancels in-flight hydration when deleting the active thread', async () => {
+    const threadA = makeThread({
+      id: 'thr_a',
+      title: 'Thread A',
+      turnCount: 1,
+      messagesLoaded: false,
+      messages: [],
+    });
+
+    let resolveA: (value: ThreadRecord) => void = () => {};
+    const threadsApi = makeThreadsApi({
+      fetchThreads: vi.fn().mockResolvedValue([threadA]),
+      fetchThreadById: vi.fn(
+        () =>
+          new Promise<ThreadRecord>((resolve) => {
+            resolveA = resolve;
+          }),
+      ),
+    });
+
+    const { result } = renderHook(() =>
+      useThreadTurnController({
+        threadsApi,
+        chatApi: {
+          async *streamChatTurn() {
+            // unused
+          },
+        },
+        identity: mockIdentity,
+        activeModel: mockModel,
+        compatibilityIssue: null,
+        toggles: { webSearch: false, rag: false, voiceAutoSpeak: false },
+        activeRagDocIds: [],
+        pendingAttachments: [],
+        geoLocation: null,
+        draftPrompt: '',
+        setDraftPrompt: vi.fn(),
+        clearPendingAttachments: vi.fn(),
+      }),
+    );
+
+    await waitFor(() => expect(result.current.threads).toHaveLength(1));
+
+    act(() => {
+      result.current.handleSelectThread('thr_a');
+    });
+    expect(result.current.isThreadLoading).toBe(true);
+    expect(result.current.activeThreadId).toBe('thr_a');
+
+    await act(async () => {
+      await result.current.handleDeleteThread('thr_a');
+    });
+
+    expect(result.current.isThreadLoading).toBe(false);
+    expect(result.current.activeThreadId).toBeNull();
+    expect(result.current.threads).toHaveLength(0);
+
+    // Late hydration resolution must not resurrect state or flip loading
+    await act(async () => {
+      resolveA(
+        makeThread({
+          id: 'thr_a',
+          title: 'Thread A',
+          messagesLoaded: true,
+          messages: [
+            {
+              id: 'turn_a1',
+              role: 'user',
+              content: 'Stale content',
+              timestamp: '2026-12-01T10:00:00Z',
+            },
+          ],
+        }),
+      );
+    });
+
+    expect(result.current.isThreadLoading).toBe(false);
+    expect(result.current.activeThreadId).toBeNull();
+    expect(result.current.threads).toHaveLength(0);
+  });
+
+  it('prevents late hydration from overwriting streaming messages when sending a message', async () => {
+    const threadA = makeThread({
+      id: 'thr_a',
+      title: 'Thread A',
+      turnCount: 1,
+      messagesLoaded: false,
+      messages: [],
+    });
+
+    let resolveA: (value: ThreadRecord) => void = () => {};
+    let releaseStream: () => void = () => {};
+    const streamGate = new Promise<void>((resolve) => {
+      releaseStream = resolve;
+    });
+
+    const threadsApi = makeThreadsApi({
+      fetchThreads: vi.fn().mockResolvedValue([threadA]),
+      fetchThreadById: vi.fn(
+        () =>
+          new Promise<ThreadRecord>((resolve) => {
+            resolveA = resolve;
+          }),
+      ),
+    });
+
+    const chatApi: ChatApiAdapter = {
+      async *streamChatTurn() {
+        yield {
+          type: 'turn.started',
+          thread_id: 'thr_a',
+          turn_id: 'turn_live_1',
+          id_correlation: 'corr_race_1',
+        } satisfies ChatSseEvent;
+        yield {
+          type: 'token.delta',
+          delta: 'Streaming reply',
+        } satisfies ChatSseEvent;
+        await streamGate;
+        yield {
+          type: 'turn.completed',
+          thread_id: 'thr_a',
+          turn: {
+            id: 'turn_live_1',
+            role: 'assistant',
+            content: 'Streaming reply complete',
+            created_at: '2026-12-01T10:01:00Z',
+            model_id: 'gemini-2.5-flash',
+            model_name: 'Gemini 2.5 Flash',
+            model_tier: 'cloud',
+            latency_ms: 120,
+            agent_id: 'general',
+          },
+        } satisfies ChatSseEvent;
+      },
+    };
+
+    const { result } = renderHook(() =>
+      useThreadTurnController({
+        threadsApi,
+        chatApi,
+        identity: mockIdentity,
+        activeModel: mockModel,
+        compatibilityIssue: null,
+        toggles: { webSearch: false, rag: false, voiceAutoSpeak: false },
+        activeRagDocIds: [],
+        pendingAttachments: [],
+        geoLocation: null,
+        draftPrompt: 'New user message',
+        setDraftPrompt: vi.fn(),
+        clearPendingAttachments: vi.fn(),
+      }),
+    );
+
+    await waitFor(() => expect(result.current.threads).toHaveLength(1));
+
+    act(() => {
+      result.current.handleSelectThread('thr_a');
+    });
+    expect(result.current.isThreadLoading).toBe(true);
+
+    let sendPromise: Promise<void>;
+    act(() => {
+      sendPromise = result.current.handleSendMessage();
+    });
+
+    await waitFor(() => expect(result.current.isStreaming).toBe(true));
+    expect(result.current.isThreadLoading).toBe(false);
+    expect(result.current.activeThread?.messages.some((m) => m.content === 'New user message')).toBe(true);
+
+    // Late hydration resolves while streaming -> must be ignored
+    await act(async () => {
+      resolveA(
+        makeThread({
+          id: 'thr_a',
+          title: 'Thread A',
+          messagesLoaded: true,
+          messages: [
+            {
+              id: 'turn_old_1',
+              role: 'user',
+              content: 'Old hydrated message',
+              timestamp: '2026-12-01T09:00:00Z',
+            },
+          ],
+        }),
+      );
+    });
+
+    expect(result.current.activeThread?.messages.some((m) => m.content === 'New user message')).toBe(true);
+    expect(result.current.activeThread?.messages.some((m) => m.id === 'turn_old_1')).toBe(false);
+
+    releaseStream();
+    await act(async () => {
+      await sendPromise!;
+    });
+
+    expect(result.current.isStreaming).toBe(false);
+    expect(
+      result.current.activeThread?.messages.some((m) => m.content === 'Streaming reply complete'),
+    ).toBe(true);
+  });
 });

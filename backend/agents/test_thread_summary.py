@@ -87,8 +87,14 @@ class ThreadSummaryBackfillAndRebuildTests(TestCase):
         self.assertTrue(summary.is_pinned)
         self.assertEqual(summary.turn_count, 2)
         self.assertEqual(summary.last_message_preview, 'Sunny and warm all week.')
-        self.assertIn('Cairo Weather', summary.search_text)
+        self.assertNotIn('Cairo Weather', summary.search_text)
         self.assertIn('forecast for Cairo', summary.search_text)
+        self.assertTrue(
+            ThreadSummary.objects.filter(
+                thread_id=thread.thread_id,
+                search_vector=SearchQuery('Cairo', config='english'),
+            ).exists()
+        )
         self.assertTrue(
             ThreadSummary.objects.filter(
                 thread_id=thread.thread_id,
@@ -329,7 +335,7 @@ class ThreadSummaryConsumerTests(TestCase):
 
         with use_eager_event_bus(True):
             bus = EventBus()
-            bus.publish(
+            outbox = bus.publish(
                 'agents.threads.merged',
                 aggregate_type='hub_user',
                 aggregate_id=str(oauth.id),
@@ -338,11 +344,21 @@ class ThreadSummaryConsumerTests(TestCase):
                     'source_owner_id': str(guest.id),
                     'target_owner_id': str(oauth.id),
                     'merged_thread_ids': [str(tid1), str(tid2)],
-                    'aggregate_version': 2,
+                    'aggregate_version': 5,
                 },
             )
+            self.assertEqual(outbox.aggregate_version, 5)
             self.assertEqual(ThreadSummary.objects.filter(owner=oauth).count(), 2)
             self.assertEqual(ThreadSummary.objects.filter(owner=guest).count(), 0)
+            # Per-thread monotonic version ordering is preserved (not overwritten to global 5)
+            self.assertEqual(
+                ThreadSummary.objects.get(thread_id=tid1).last_aggregate_version,
+                1,
+            )
+            self.assertEqual(
+                ThreadSummary.objects.get(thread_id=tid2).last_aggregate_version,
+                1,
+            )
 
             bus.publish(
                 'agents.guest_sandbox.expired',

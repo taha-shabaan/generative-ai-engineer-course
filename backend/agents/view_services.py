@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from django.db import transaction
-
 from agents import multimodal, storage as media_storage
 from agents.budget import (
     BudgetExceededError,
@@ -15,8 +13,7 @@ from agents.budget import (
     settle_budget_spend,
 )
 from agents.model_catalog import get_models_catalog
-from agents.models import Attachment, HubUser, RagDocument, Run, Thread, WorkspaceSheet, purge_langgraph_checkpoints
-from agents.queries.thread_summary import delete_thread_summary
+from agents.models import Attachment, HubUser, RagDocument, Run, Thread, WorkspaceSheet
 from agents.observability import get_logger
 from agents.tasks import process_rag_document_task, send_bulk_email_report_task
 from agents.vector_store import get_vector_store
@@ -52,29 +49,6 @@ DEFAULT_SANDBOX_SHEET_ROWS: list[dict[str, Any]] = [
         'status': 'Active',
     },
 ]
-
-
-def delete_thread_with_media(thread: Thread) -> None:
-    """Delete a Thread, its linked media/RAG records, LangGraph checkpoints, and S3 objects."""
-    tid = str(thread.thread_id)
-    attachments = list(Attachment.objects.filter(thread=thread))
-    rag_documents = list(RagDocument.objects.filter(thread=thread))
-    turns = list(thread.turns.all())
-    s3_targets = media_storage.collect_s3_targets(
-        attachments=attachments,
-        rag_documents=rag_documents,
-        turns=turns,
-    )
-
-    with transaction.atomic():
-        Attachment.objects.filter(thread=thread).delete()
-        RagDocument.objects.filter(thread=thread).delete()
-        thread.delete()
-        delete_thread_summary(tid)
-        purge_langgraph_checkpoints([tid])
-
-    if s3_targets:
-        media_storage.get_media_storage().delete_objects(s3_targets)
 
 
 def transcribe_and_store_voice(

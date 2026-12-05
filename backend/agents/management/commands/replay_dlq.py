@@ -5,7 +5,6 @@ from __future__ import annotations
 import uuid
 
 from django.core.management.base import BaseCommand, CommandError
-from django.utils import timezone
 
 from agents.events.bus import ConsumeStatus, consume_outbox_event, is_eager_event_bus
 from agents.models import DeadLetterEvent
@@ -67,6 +66,7 @@ class Command(BaseCommand):
         from agents.tasks import consume_outbox_event_task
 
         replayed_count = 0
+        queued_count = 0
         failed_count = 0
         eager_mode = is_eager_event_bus()
         for row in rows:
@@ -77,9 +77,6 @@ class Command(BaseCommand):
                     eager=True,
                 )
                 if status in (ConsumeStatus.PROCESSED, ConsumeStatus.DUPLICATE):
-                    row.status = DeadLetterEvent.STATUS_REPLAYED
-                    row.replayed_at = timezone.now()
-                    row.save(update_fields=['status', 'replayed_at'])
                     replayed_count += 1
                 else:
                     failed_count += 1
@@ -88,11 +85,13 @@ class Command(BaseCommand):
                     event_id=str(row.event_id),
                     consumer_name=row.consumer_name,
                 )
-                row.status = DeadLetterEvent.STATUS_REPLAYED
-                row.replayed_at = timezone.now()
-                row.save(update_fields=['status', 'replayed_at'])
-                replayed_count += 1
+                queued_count += 1
 
-        self.stdout.write(
-            f'Replayed {replayed_count} DeadLetterEvent row(s); {failed_count} failed.'
-        )
+        if eager_mode:
+            self.stdout.write(
+                f'Replayed {replayed_count} DeadLetterEvent row(s); {failed_count} failed.'
+            )
+        else:
+            self.stdout.write(
+                f'Queued {queued_count} DeadLetterEvent row(s) for replay.'
+            )

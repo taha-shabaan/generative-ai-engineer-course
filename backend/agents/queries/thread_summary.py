@@ -7,7 +7,7 @@ from typing import Any
 
 from django.contrib.postgres.search import SearchQuery, SearchVector
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
 
 from agents.models import HubUser, Thread, ThreadSummary, Turn
 
@@ -23,14 +23,22 @@ def build_message_preview(content: str, *, max_length: int = PREVIEW_MAX_LENGTH)
     return normalized[: max_length - 3].rstrip() + '...'
 
 
-def build_search_text(title: str, turn_contents: Sequence[str]) -> str:
-    """Build combined searchable text from a Thread title and its Turn contents."""
-    parts = [title.strip()] if title and title.strip() else []
+def build_search_text(turn_contents: Sequence[str]) -> str:
+    """Build combined searchable text from Turn contents (titles are indexed separately via title)."""
+    parts: list[str] = []
     for content in turn_contents:
         cleaned = ' '.join((content or '').split())
         if cleaned:
             parts.append(cleaned)
     return ' '.join(parts)
+
+
+def build_search_vector() -> Any:
+    """Build weighted SearchVector combining title (weight A) and search_text (weight B)."""
+    return (
+        SearchVector('title', weight='A', config=SEARCH_VECTOR_CONFIG)
+        + SearchVector('search_text', weight='B', config=SEARCH_VECTOR_CONFIG)
+    )
 
 
 def rebuild_thread_summaries(
@@ -53,7 +61,7 @@ def rebuild_thread_summaries(
         for thread in threads:
             contents = turns_by_thread.get(thread.thread_id, [])
             last_preview = build_message_preview(contents[-1]) if contents else ''
-            search_text = build_search_text(thread.title, contents)
+            search_text = build_search_text(contents)
             agg_version = getattr(thread, 'aggregate_version', 1) or 1
 
             summary_model.objects.update_or_create(
@@ -76,9 +84,7 @@ def rebuild_thread_summaries(
             rebuilt_count += 1
 
         if rebuilt_count:
-            summary_model.objects.update(
-                search_vector=SearchVector('title', 'search_text', config=SEARCH_VECTOR_CONFIG)
-            )
+            summary_model.objects.update(search_vector=build_search_vector())
 
     return {'rebuilt': rebuilt_count, 'deleted': deleted_count}
 
@@ -111,7 +117,6 @@ def sync_thread_summary_header(thread: Thread) -> ThreadSummary:
     """Synchronously upsert ThreadSummary header fields inside the write transaction."""
     existing = ThreadSummary.objects.filter(thread_id=thread.thread_id).first()
     if existing is None:
-        search_text = build_search_text(thread.title, [])
         summary = ThreadSummary.objects.create(
             thread_id=thread.thread_id,
             owner_id=thread.owner_id,
@@ -119,7 +124,7 @@ def sync_thread_summary_header(thread: Thread) -> ThreadSummary:
             title=thread.title,
             is_title_custom=thread.is_title_custom,
             is_pinned=thread.is_pinned,
-            search_text=search_text,
+            search_text='',
             last_aggregate_version=getattr(thread, 'aggregate_version', 1) or 1,
             created_at=thread.created_at,
             updated_at=thread.updated_at,
@@ -136,12 +141,6 @@ def sync_thread_summary_header(thread: Thread) -> ThreadSummary:
         ]
         existing.owner_id = thread.owner_id
         existing.agent_id = thread.agent_id
-        if existing.title != thread.title:
-            existing.search_text = build_search_text(
-                thread.title,
-                [existing.search_text] if existing.search_text else [],
-            )
-            update_fields.append('search_text')
         existing.title = thread.title
         existing.is_title_custom = thread.is_title_custom
         existing.is_pinned = thread.is_pinned
@@ -154,7 +153,7 @@ def sync_thread_summary_header(thread: Thread) -> ThreadSummary:
         summary = existing
 
     ThreadSummary.objects.filter(thread_id=thread.thread_id).update(
-        search_vector=SearchVector('title', 'search_text', config=SEARCH_VECTOR_CONFIG)
+        search_vector=build_search_vector()
     )
     return summary
 
@@ -165,7 +164,37 @@ def delete_thread_summary(thread_id) -> int:
     return deleted
 
 
+def delete_thread_summaries_for_threads(
+    *,
+    owner_ids: Sequence[Any] = (),
+    thread_ids: Sequence[Any] = (),
+) -> int:
+    """Delete ThreadSummary rows matching any of the given owner_ids or thread_ids."""
+    summary_filter = Q()
+    if owner_ids:
+        summary_filter |= Q(owner_id__in=list(owner_ids))
+    if thread_ids:
+        summary_filter |= Q(thread_id__in=list(thread_ids))
+    if not summary_filter:
+        return 0
+    deleted, _ = ThreadSummary.objects.filter(summary_filter).delete()
+    return deleted
+
+
+def fetch_turns_for_threads(thread_ids: Sequence[Any]) -> dict[Any, list[Turn]]:
+    """Fetch ordered Turn objects grouped by thread_id for a batch of ThreadSummary rows."""
+    turns_by_thread: dict[Any, list[Turn]] = {}
+    if not thread_ids:
+        return turns_by_thread
+    for turn in Turn.objects.filter(thread_id__in=list(thread_ids)).order_by('created_at', 'id'):
+        turns_by_thread.setdefault(turn.thread_id, []).append(turn)
+    return turns_by_thread
+
+
 def merge_thread_summaries(*, source_owner: HubUser, target_owner: HubUser) -> int:
     """Reassign ThreadSummary ownership synchronously during guest-to-OAuth merge."""
-    return ThreadSummary.objects.filter(owner=source_owner).update(owner=target_owner)
+    return ThreadSummary.objects.filter(owner=source_owner).update(
+        owner=target_owner,
+        last_aggregate_version=F('last_aggregate_version') + 1,
+    )
 

@@ -442,9 +442,12 @@ class TurnRunner:
             )
 
         with transaction.atomic():
+            locked_thread = Thread.objects.select_for_update().get(
+                thread_id=prepared.thread.thread_id
+            )
             assistant_turn = Turn.objects.create(
                 id=prepared.assistant_turn_id,
-                thread=prepared.thread,
+                thread=locked_thread,
                 role=Turn.ROLE_ASSISTANT,
                 content=full_content,
                 model_profile_id=prepared.model_profile['id'],
@@ -468,33 +471,35 @@ class TurnRunner:
 
             refined_title: str | None = None
             update_fields = ['updated_at', 'aggregate_version']
-            if prepared.is_turn_one and not prepared.thread.is_title_custom:
+            if prepared.is_turn_one and not locked_thread.is_title_custom:
                 refined_title = self._title_refiner(prepared.message, full_content)
-                prepared.thread.title = refined_title
+                locked_thread.title = refined_title
                 update_fields.append('title')
-            prepared.thread.aggregate_version = (prepared.thread.aggregate_version or 1) + 1
-            prepared.thread.save(update_fields=update_fields)
-            sync_thread_summary_header(prepared.thread)
+            locked_thread.aggregate_version = (locked_thread.aggregate_version or 1) + 1
+            locked_thread.save(update_fields=update_fields)
+            sync_thread_summary_header(locked_thread)
 
-            turn_count = prepared.thread.turns.count()
+            turn_count = locked_thread.turns.count()
             bus = self._event_bus or get_event_bus()
             bus.publish(
                 'agents.turn.completed',
                 aggregate_type='thread',
-                aggregate_id=str(prepared.thread.thread_id),
+                aggregate_id=str(locked_thread.thread_id),
                 id_correlation=(
                     prepared.run_context.id_correlation or f'cor_{prepared.run_id.hex[:12]}'
                 ),
+                aggregate_version=locked_thread.aggregate_version,
                 payload={
-                    'thread_id': str(prepared.thread.thread_id),
+                    'thread_id': str(locked_thread.thread_id),
                     'turn_id': str(assistant_turn.id),
-                    'owner_id': str(prepared.thread.owner_id),
+                    'owner_id': str(locked_thread.owner_id),
                     'agent_id': prepared.agent_id,
                     'role': assistant_turn.role,
                     'content_preview': build_message_preview(full_content),
+                    'turn_contents': [prepared.message, full_content],
                     'turn_count': turn_count,
                     'model_profile_id': prepared.model_profile['id'],
-                    'aggregate_version': prepared.thread.aggregate_version,
+                    'aggregate_version': locked_thread.aggregate_version,
                 },
             )
 

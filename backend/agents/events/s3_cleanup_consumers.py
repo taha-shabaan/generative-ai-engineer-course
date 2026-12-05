@@ -62,9 +62,6 @@ def handle_s3_cleanup(envelope: DomainEventEnvelope) -> None:
         raise classified from exc
 
 
-handle_thread_deleted_s3_cleanup = handle_s3_cleanup
-
-
 def register_s3_cleanup_consumers() -> None:
     """Register S3 cleanup consumer on the process EventBus."""
     register_consumer(

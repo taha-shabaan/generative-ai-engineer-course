@@ -164,6 +164,7 @@ class EventBus:
         aggregate_id: str,
         id_correlation: str,
         payload: dict[str, Any],
+        aggregate_version: int | None = None,
         occurred_at=None,
         event_id: uuid.UUID | str | None = None,
         schema_version: str = SCHEMA_VERSION_V1,
@@ -179,6 +180,11 @@ class EventBus:
             event_id=event_id,
             schema_version=schema_version,
         )
+        resolved_version = (
+            aggregate_version
+            if aggregate_version is not None
+            else envelope.payload.get('aggregate_version')
+        )
 
         outbox = OutboxEvent.objects.create(
             event_id=envelope.event_id,
@@ -186,6 +192,7 @@ class EventBus:
             schema_version=envelope.schema_version,
             aggregate_type=envelope.aggregate_type,
             aggregate_id=envelope.aggregate_id,
+            aggregate_version=resolved_version,
             id_correlation=envelope.id_correlation,
             payload=envelope.payload,
             occurred_at=envelope.occurred_at,
@@ -296,6 +303,17 @@ def _mark_outbox_dispatched(event_id: uuid.UUID) -> None:
     )
 
 
+def _mark_dlq_replayed_if_open(event_id: uuid.UUID, consumer_name: str) -> None:
+    DeadLetterEvent.objects.filter(
+        event_id=event_id,
+        consumer_name=consumer_name,
+        status=DeadLetterEvent.STATUS_OPEN,
+    ).update(
+        status=DeadLetterEvent.STATUS_REPLAYED,
+        replayed_at=timezone.now(),
+    )
+
+
 def dispatch_outbox_events(
     *,
     event_ids: Sequence[uuid.UUID | str] | None = None,
@@ -368,6 +386,7 @@ def consume_outbox_event(
         event_id=outbox.event_id,
         consumer_name=consumer_name,
     ).exists():
+        _mark_dlq_replayed_if_open(outbox.event_id, consumer_name)
         return ConsumeStatus.DUPLICATE
 
     started_at = time.monotonic()
@@ -420,8 +439,10 @@ def consume_outbox_event(
                     consumer_name=consumer_name,
                 )
                 if not created:
+                    _mark_dlq_replayed_if_open(outbox.event_id, consumer_name)
                     return ConsumeStatus.DUPLICATE
                 handler(envelope)
+                _mark_dlq_replayed_if_open(outbox.event_id, consumer_name)
             return ConsumeStatus.PROCESSED
         except Exception as exc:
             duration_ms = int((time.monotonic() - started_at) * 1000)
