@@ -190,6 +190,44 @@ export interface RagUploadResponseDto {
   url?: string;
 }
 
+export type RunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+export type RunKind = 'turn' | 'rag_ingest' | 'bulk_email' | 'maintenance';
+
+export interface RunDetailDto {
+  run_id: string;
+  id_correlation: string;
+  run_kind: RunKind;
+  status: RunStatus;
+  agent_id: string;
+  model_id: string;
+  thread_id: string | null;
+  turn_id: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cost_usd: string;
+  latency_ms: number | null;
+  progress: Record<string, unknown>;
+  result: Record<string, unknown>;
+  error: {
+    code: string;
+    message: string;
+    error_class: ErrorClass;
+  } | null;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface RagUploadAcceptedDto {
+  run_id: string;
+  id_correlation: string;
+  status: RunStatus;
+  run_kind: RunKind;
+  poll_url: string;
+  document: RagUploadResponseDto;
+}
+
 export interface VoiceTranscribeResponseDto {
   transcript: string;
   language?: string;

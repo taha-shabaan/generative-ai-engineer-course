@@ -15,7 +15,7 @@ from rest_framework.views import APIView
 
 from agents import multimodal
 from agents import storage as media_storage
-from agents.models import Attachment, HubUser, RagDocument, Thread, Turn, WorkspaceSheet, purge_langgraph_checkpoints
+from agents.models import Attachment, HubUser, RagDocument, Run, Thread, Turn, WorkspaceSheet, purge_langgraph_checkpoints
 from agents.observability import sanitize_payload
 
 from agents.identity import (
@@ -34,6 +34,7 @@ from agents.identity import (
 from agents.llm_factory import stream_chat_completion
 from agents.model_catalog import get_models_catalog
 from agents.turn_runner import TurnRunner, TurnValidationError
+from agents.tasks import process_rag_document_task, send_bulk_email_report_task
 from agents.vector_store import extract_document_chunks, get_vector_store
 from agents.workspace_oauth import (
     WorkspaceOAuthError,
@@ -1169,17 +1170,18 @@ class RagUploadView(APIView):
             )
 
         raw_pdf_bytes = uploaded_file.read()
-        uploaded_file.seek(0)
-        pages, text_chunks = extract_document_chunks(uploaded_file)
         size_label = _format_file_size(int(getattr(uploaded_file, 'size', 0) or len(raw_pdf_bytes)))
         requested_store = str(request.data.get('vector_store') or '').strip() or None
         store = get_vector_store(provider=requested_store)
-        doc = store.index_document(
+        doc = RagDocument.objects.create(
             owner=hub_user,
             name=filename[:255],
-            pages=pages,
-            size_label=size_label,
-            chunks=text_chunks,
+            pages=1,
+            chunks=0,
+            size=size_label,
+            status=RagDocument.STATUS_INDEXING,
+            vector_store=store.provider_name[:32],
+            content_chunks=[],
         )
 
         stored_media = multimodal.store_rag_document(
@@ -1190,19 +1192,45 @@ class RagUploadView(APIView):
         )
         presigned_url = stored_media['url']
 
-        return _json_response(
-            {
-                'id': str(doc.id),
-                'name': doc.name,
-                'pages': doc.pages,
-                'chunks': doc.chunks,
-                'size': doc.size,
-                'status': doc.status,
+        run = Run.objects.create(
+            id_correlation=correlation_id,
+            owner=hub_user,
+            agent_id='general',
+            run_kind=Run.KIND_RAG_INGEST,
+            status=Run.STATUS_QUEUED,
+            progress_metadata={'stage': 'queued', 'percent': 0},
+            result_pointers={
+                'rag_document_id': str(doc.id),
                 's3_key': doc.s3_key,
                 's3_uri': doc.s3_uri,
-                'url': presigned_url,
             },
-            status=201,
+        )
+        process_rag_document_task.delay(
+            run_id=str(run.run_id),
+            doc_id=str(doc.id),
+            vector_store_provider=requested_store,
+        )
+
+        return _json_response(
+            {
+                'run_id': str(run.run_id),
+                'id_correlation': correlation_id,
+                'status': run.status,
+                'run_kind': run.run_kind,
+                'poll_url': f'/api/runs/{run.run_id}',
+                'document': {
+                    'id': str(doc.id),
+                    'name': doc.name,
+                    'pages': doc.pages,
+                    'chunks': doc.chunks,
+                    'size': doc.size,
+                    'status': doc.status,
+                    's3_key': doc.s3_key,
+                    's3_uri': doc.s3_uri,
+                    'url': presigned_url,
+                },
+            },
+            status=202,
             correlation_id=correlation_id,
             signed_cookie=signed_cookie,
         )
@@ -1228,6 +1256,120 @@ def _check_redis_health() -> dict[str, str]:
         return {'status': 'ok'}
     except Exception as exc:
         return {'status': 'error', 'detail': str(sanitize_payload(str(exc)))}
+
+
+def _serialize_run(run: Run) -> dict:
+    error_payload = None
+    if run.error_class or run.error_code or run.error_message:
+        error_payload = {
+            'code': run.error_code or 'RUN_FAILED',
+            'message': run.error_message or 'Run failed.',
+            'error_class': run.error_class or Run.ERROR_PERMANENT,
+        }
+    return {
+        'run_id': str(run.run_id),
+        'id_correlation': run.id_correlation,
+        'run_kind': run.run_kind,
+        'status': run.status,
+        'agent_id': run.agent_id,
+        'model_id': run.model_id,
+        'thread_id': str(run.thread_id) if run.thread_id else None,
+        'turn_id': str(run.turn_id) if run.turn_id else None,
+        'input_tokens': run.input_tokens,
+        'output_tokens': run.output_tokens,
+        'total_tokens': run.total_tokens,
+        'cost_usd': str(run.cost_usd),
+        'latency_ms': run.latency_ms,
+        'progress': run.progress_metadata or {},
+        'result': run.result_pointers or {},
+        'error': error_payload,
+        'created_at': run.created_at.isoformat(),
+        'started_at': run.started_at.isoformat() if run.started_at else None,
+        'completed_at': run.completed_at.isoformat() if run.completed_at else None,
+    }
+
+
+class BulkEmailReportView(APIView):
+    """Enqueue an asynchronous bulk Email Report job and return 202 Accepted with run_id."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        data = request.data if isinstance(request.data, dict) else {}
+
+        raw_recipients = data.get('recipients')
+        recipients = (
+            [str(item).strip() for item in raw_recipients if str(item).strip()]
+            if isinstance(raw_recipients, list)
+            else []
+        )
+        subject = str(data.get('subject') or '').strip()
+        body = str(data.get('body') or '').strip()
+
+        if not recipients or not subject or not body:
+            return _error_response(
+                code='INVALID_BULK_EMAIL_REQUEST',
+                message='recipients (non-empty list), subject, and body are required.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        run = Run.objects.create(
+            id_correlation=correlation_id,
+            owner=hub_user,
+            agent_id=Thread.AGENT_EMAIL,
+            run_kind=Run.KIND_BULK_EMAIL,
+            status=Run.STATUS_QUEUED,
+            progress_metadata={'stage': 'queued', 'percent': 0, 'total': len(recipients)},
+        )
+        send_bulk_email_report_task.delay(
+            run_id=str(run.run_id),
+            recipients=recipients,
+            subject=subject,
+            body=body,
+        )
+        return _json_response(
+            {
+                'run_id': str(run.run_id),
+                'id_correlation': correlation_id,
+                'status': run.status,
+                'run_kind': run.run_kind,
+                'poll_url': f'/api/runs/{run.run_id}',
+            },
+            status=202,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+
+class RunDetailView(APIView):
+    """Retrieve durable Run status, progress metadata, classified errors, and result pointers."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def get(self, request, run_id):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        run = Run.objects.filter(run_id=run_id, owner=hub_user).first()
+        if run is None:
+            return _error_response(
+                code='RUN_NOT_FOUND',
+                message='Run not found.',
+                status=404,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+        return _json_response(
+            _serialize_run(run),
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
 
 
 class HealthView(APIView):

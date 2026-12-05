@@ -16,6 +16,8 @@ DEBUG = False
 ALLOWED_HOSTS = _cfg.allowed_hosts_list
 CORS_ALLOWED_ORIGINS = _cfg.cors_allowed_origins_list
 REDIS_URL = _cfg.ENV_REDIS_URL
+CELERY_BROKER_URL = REDIS_URL
+CELERY_RESULT_BACKEND = REDIS_URL
 SENTRY_DSN = _cfg.resolved_sentry_dsn
 LOG_LEVEL = _cfg.ENV_LOG_LEVEL
 

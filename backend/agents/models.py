@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import Sequence
+from decimal import Decimal
 
 from django.db import connection, models
 from django.utils import timezone
@@ -249,4 +250,95 @@ class Attachment(models.Model):
 
     def __str__(self) -> str:
         return f'{self.id}:{self.filename}'
+
+
+class Run(models.Model):
+    """Durable Postgres Run ledger for interactive Turns, async jobs, and scheduled tasks."""
+
+    KIND_TURN = 'turn'
+    KIND_RAG_INGEST = 'rag_ingest'
+    KIND_BULK_EMAIL = 'bulk_email'
+    KIND_MAINTENANCE = 'maintenance'
+    KIND_CHOICES = [
+        (KIND_TURN, 'Interactive Turn'),
+        (KIND_RAG_INGEST, 'RAG Document Ingest'),
+        (KIND_BULK_EMAIL, 'Bulk Email Report'),
+        (KIND_MAINTENANCE, 'Scheduled Maintenance'),
+    ]
+
+    STATUS_QUEUED = 'queued'
+    STATUS_RUNNING = 'running'
+    STATUS_SUCCEEDED = 'succeeded'
+    STATUS_FAILED = 'failed'
+    STATUS_CANCELLED = 'cancelled'
+    STATUS_CHOICES = [
+        (STATUS_QUEUED, 'Queued'),
+        (STATUS_RUNNING, 'Running'),
+        (STATUS_SUCCEEDED, 'Succeeded'),
+        (STATUS_FAILED, 'Failed'),
+        (STATUS_CANCELLED, 'Cancelled'),
+    ]
+
+    ERROR_TRANSIENT = 'transient'
+    ERROR_PERMANENT = 'permanent'
+    ERROR_DEGRADED = 'degraded'
+    ERROR_FATAL = 'fatal'
+    ERROR_CLASS_CHOICES = [
+        ('', 'None'),
+        (ERROR_TRANSIENT, 'Transient'),
+        (ERROR_PERMANENT, 'Permanent'),
+        (ERROR_DEGRADED, 'Degraded'),
+        (ERROR_FATAL, 'Fatal'),
+    ]
+
+    run_id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    id_correlation = models.CharField(max_length=128, db_index=True)
+    owner = models.ForeignKey(
+        HubUser,
+        on_delete=models.CASCADE,
+        related_name='runs',
+    )
+    thread = models.ForeignKey(
+        Thread,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='runs',
+    )
+    turn = models.ForeignKey(
+        Turn,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='runs',
+    )
+    agent_id = models.CharField(max_length=32, blank=True, default='')
+    model_id = models.CharField(max_length=128, blank=True, default='')
+    run_kind = models.CharField(max_length=32, choices=KIND_CHOICES, default=KIND_TURN)
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES, default=STATUS_QUEUED, db_index=True)
+    input_tokens = models.PositiveIntegerField(default=0)
+    output_tokens = models.PositiveIntegerField(default=0)
+    total_tokens = models.PositiveIntegerField(default=0)
+    cost_usd = models.DecimalField(max_digits=12, decimal_places=6, default=Decimal('0.000000'))
+    latency_ms = models.PositiveIntegerField(null=True, blank=True)
+    error_class = models.CharField(max_length=16, choices=ERROR_CLASS_CHOICES, blank=True, default='')
+    error_code = models.CharField(max_length=64, blank=True, default='')
+    error_message = models.TextField(blank=True, default='')
+    progress_metadata = models.JSONField(default=dict, blank=True)
+    result_pointers = models.JSONField(default=dict, blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'runs'
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['owner', '-created_at']),
+            models.Index(fields=['run_kind', 'status']),
+        ]
+
+    def __str__(self) -> str:
+        return f'{self.run_id} ({self.run_kind}:{self.status})'
 
