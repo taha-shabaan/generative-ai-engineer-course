@@ -46,8 +46,8 @@ def _classify_s3_exception(exc: Exception) -> Exception:
     return exc
 
 
-def handle_thread_deleted_s3_cleanup(envelope: DomainEventEnvelope) -> None:
-    """Delete captured S3 objects for a deleted Thread via MediaStorageAdapter."""
+def handle_s3_cleanup(envelope: DomainEventEnvelope) -> None:
+    """Delete captured S3 objects for a deleted Thread or expired Guest Sandbox via MediaStorageAdapter."""
     raw_targets = envelope.payload.get('s3_targets') or []
     s3_targets = [str(target).strip() for target in raw_targets if str(target).strip()]
     if not s3_targets:
@@ -62,10 +62,18 @@ def handle_thread_deleted_s3_cleanup(envelope: DomainEventEnvelope) -> None:
         raise classified from exc
 
 
+handle_thread_deleted_s3_cleanup = handle_s3_cleanup
+
+
 def register_s3_cleanup_consumers() -> None:
     """Register S3 cleanup consumer on the process EventBus."""
     register_consumer(
         'agents.thread.deleted',
         S3_CLEANUP_CONSUMER,
-        handle_thread_deleted_s3_cleanup,
+        handle_s3_cleanup,
+    )
+    register_consumer(
+        'agents.guest_sandbox.expired',
+        S3_CLEANUP_CONSUMER,
+        handle_s3_cleanup,
     )

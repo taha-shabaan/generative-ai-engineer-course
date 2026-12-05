@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import structlog
+from django.db import transaction
 from django.utils import timezone
 
 from ai_engine.context import RunContext
@@ -18,6 +19,7 @@ from agents.budget import (
     find_ollama_fallback,
     settle_budget_spend,
 )
+from agents.events.bus import EventBus, get_event_bus
 from agents.identity import (
     GuestQuotaExceededError,
     assert_can_start_turn,
@@ -32,6 +34,7 @@ from agents.model_catalog import (
 from agents import multimodal
 from agents.models import Attachment, HubUser, RagDocument, Run, Thread, Turn
 from agents.observability import bind_run_context
+from agents.queries.thread_summary import build_message_preview, sync_thread_summary_header
 
 _logger = structlog.get_logger('agents.turn_runner')
 
@@ -124,10 +127,12 @@ class TurnRunner:
         catalog_provider: Callable[[], dict[str, Any]] = get_models_catalog,
         completion_streamer: Callable[..., Iterator[dict[str, Any]]] = stream_chat_completion,
         title_refiner: Callable[[str, str], str] = refine_thread_title,
+        event_bus: EventBus | None = None,
     ) -> None:
         self._catalog_provider = catalog_provider
         self._completion_streamer = completion_streamer
         self._title_refiner = title_refiner
+        self._event_bus = event_bus
 
     def prepare_turn(
         self,
@@ -210,58 +215,62 @@ class TurnRunner:
         toggles = payload.get('toggles') if isinstance(payload.get('toggles'), dict) else {}
         location = payload.get('location') if isinstance(payload.get('location'), dict) else None
 
-        if thread is None:
-            thread = Thread.objects.create(
-                owner=hub_user,
-                agent_id=agent_id,
-                title=message[:48] or 'New chat',
-                is_title_custom=False,
-                last_model_profile_id=model_id,
+        with transaction.atomic():
+            if thread is None:
+                thread = Thread.objects.create(
+                    owner=hub_user,
+                    agent_id=agent_id,
+                    title=message[:48] or 'New chat',
+                    is_title_custom=False,
+                    last_model_profile_id=model_id,
+                )
+                is_turn_one = True
+                sync_thread_summary_header(thread)
+            else:
+                is_turn_one = thread.turns.count() == 0
+                if is_turn_one and not thread.is_title_custom:
+                    thread.title = message[:48] or 'New chat'
+                thread.last_model_profile_id = model_id
+                thread.save(update_fields=['title', 'last_model_profile_id', 'updated_at'])
+                if is_turn_one:
+                    sync_thread_summary_header(thread)
+
+            history = [
+                {'role': t.role, 'content': t.content}
+                for t in thread.turns.order_by('created_at')
+            ]
+
+            Turn.objects.create(
+                thread=thread,
+                role=Turn.ROLE_USER,
+                content=message,
+                toggles=toggles,
             )
-            is_turn_one = True
-        else:
-            is_turn_one = thread.turns.count() == 0
-            if is_turn_one and not thread.is_title_custom:
-                thread.title = message[:48] or 'New chat'
-            thread.last_model_profile_id = model_id
-            thread.save(update_fields=['title', 'last_model_profile_id', 'updated_at'])
 
-        history = [
-            {'role': t.role, 'content': t.content}
-            for t in thread.turns.order_by('created_at')
-        ]
+            if attachment_ids:
+                Attachment.objects.filter(owner=hub_user, id__in=attachment_ids).update(thread=thread)
+                rag_uuids: list[uuid.UUID] = []
+                for raw_id in attachment_ids:
+                    try:
+                        rag_uuids.append(uuid.UUID(str(raw_id)))
+                    except (ValueError, TypeError):
+                        continue
+                if rag_uuids:
+                    RagDocument.objects.filter(owner=hub_user, id__in=rag_uuids).update(thread=thread)
 
-        Turn.objects.create(
-            thread=thread,
-            role=Turn.ROLE_USER,
-            content=message,
-            toggles=toggles,
-        )
+            consume_turn_quota(hub_user)
 
-        if attachment_ids:
-            Attachment.objects.filter(owner=hub_user, id__in=attachment_ids).update(thread=thread)
-            rag_uuids: list[uuid.UUID] = []
-            for raw_id in attachment_ids:
-                try:
-                    rag_uuids.append(uuid.UUID(str(raw_id)))
-                except (ValueError, TypeError):
-                    continue
-            if rag_uuids:
-                RagDocument.objects.filter(owner=hub_user, id__in=rag_uuids).update(thread=thread)
-
-        consume_turn_quota(hub_user)
-
-        run_id = uuid.uuid4()
-        Run.objects.create(
-            run_id=run_id,
-            id_correlation=correlation_id or f'cor_{uuid.uuid4().hex[:12]}',
-            owner=hub_user,
-            thread=thread,
-            agent_id=agent_id,
-            model_id=model_profile['id'],
-            run_kind=Run.KIND_TURN,
-            status=Run.STATUS_QUEUED,
-        )
+            run_id = uuid.uuid4()
+            Run.objects.create(
+                run_id=run_id,
+                id_correlation=correlation_id or f'cor_{uuid.uuid4().hex[:12]}',
+                owner=hub_user,
+                thread=thread,
+                agent_id=agent_id,
+                model_id=model_profile['id'],
+                run_kind=Run.KIND_TURN,
+                status=Run.STATUS_QUEUED,
+            )
 
         is_authenticated = hub_user.owner_type != HubUser.OWNER_PUBLIC
         visitor_id = hub_user.visitor_id or str(hub_user.id)
@@ -432,37 +441,62 @@ class TurnRunner:
                 actual_usd=cost_usd,
             )
 
-        assistant_turn = Turn.objects.create(
-            id=prepared.assistant_turn_id,
-            thread=prepared.thread,
-            role=Turn.ROLE_ASSISTANT,
-            content=full_content,
-            model_profile_id=prepared.model_profile['id'],
-            model_name=prepared.model_profile['name'],
-            model_tier=prepared.model_profile['tier'],
-            latency_ms=latency_ms,
-            toggles=prepared.toggles,
-            artifacts=artifacts,
-        )
+        with transaction.atomic():
+            assistant_turn = Turn.objects.create(
+                id=prepared.assistant_turn_id,
+                thread=prepared.thread,
+                role=Turn.ROLE_ASSISTANT,
+                content=full_content,
+                model_profile_id=prepared.model_profile['id'],
+                model_name=prepared.model_profile['name'],
+                model_tier=prepared.model_profile['tier'],
+                latency_ms=latency_ms,
+                toggles=prepared.toggles,
+                artifacts=artifacts,
+            )
 
-        Run.objects.filter(run_id=prepared.run_id).update(
-            status=Run.STATUS_SUCCEEDED,
-            turn=assistant_turn,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            total_tokens=input_tokens + output_tokens,
-            cost_usd=cost_usd,
-            latency_ms=latency_ms,
-            completed_at=timezone.now(),
-        )
+            Run.objects.filter(run_id=prepared.run_id).update(
+                status=Run.STATUS_SUCCEEDED,
+                turn=assistant_turn,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                total_tokens=input_tokens + output_tokens,
+                cost_usd=cost_usd,
+                latency_ms=latency_ms,
+                completed_at=timezone.now(),
+            )
 
-        refined_title: str | None = None
-        if prepared.is_turn_one and not prepared.thread.is_title_custom:
-            refined_title = self._title_refiner(prepared.message, full_content)
-            prepared.thread.title = refined_title
-            prepared.thread.save(update_fields=['title', 'updated_at'])
-        else:
-            prepared.thread.save(update_fields=['updated_at'])
+            refined_title: str | None = None
+            update_fields = ['updated_at', 'aggregate_version']
+            if prepared.is_turn_one and not prepared.thread.is_title_custom:
+                refined_title = self._title_refiner(prepared.message, full_content)
+                prepared.thread.title = refined_title
+                update_fields.append('title')
+            prepared.thread.aggregate_version = (prepared.thread.aggregate_version or 1) + 1
+            prepared.thread.save(update_fields=update_fields)
+            sync_thread_summary_header(prepared.thread)
+
+            turn_count = prepared.thread.turns.count()
+            bus = self._event_bus or get_event_bus()
+            bus.publish(
+                'agents.turn.completed',
+                aggregate_type='thread',
+                aggregate_id=str(prepared.thread.thread_id),
+                id_correlation=(
+                    prepared.run_context.id_correlation or f'cor_{prepared.run_id.hex[:12]}'
+                ),
+                payload={
+                    'thread_id': str(prepared.thread.thread_id),
+                    'turn_id': str(assistant_turn.id),
+                    'owner_id': str(prepared.thread.owner_id),
+                    'agent_id': prepared.agent_id,
+                    'role': assistant_turn.role,
+                    'content_preview': build_message_preview(full_content),
+                    'turn_count': turn_count,
+                    'model_profile_id': prepared.model_profile['id'],
+                    'aggregate_version': prepared.thread.aggregate_version,
+                },
+            )
 
         _logger.info(
             'run.completed',

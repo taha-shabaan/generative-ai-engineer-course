@@ -249,7 +249,11 @@ class AuthOAuthView(APIView):
                 token = auth_header[7:].strip()
 
         try:
-            oauth_user, merged_count = authenticate_and_merge_oauth(request, token)
+            oauth_user, merged_count = authenticate_and_merge_oauth(
+                request,
+                token,
+                id_correlation=correlation_id,
+            )
         except OAuthVerificationError as exc:
             response = Response(
                 {

@@ -15,8 +15,8 @@ from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 
+from agents.commands import MergeGuestThreadsCommand
 from agents.models import HubUser, Thread
-from agents.queries.thread_summary import merge_thread_summaries
 
 VISITOR_COOKIE_NAME = 'hub_visitor_id'
 VISITOR_COOKIE_MAX_AGE = 30 * 24 * 60 * 60  # 30 days
@@ -203,7 +203,12 @@ def verify_supabase_jwt(
     return claims
 
 
-def authenticate_and_merge_oauth(request, token: str) -> Tuple[HubUser, int]:
+def authenticate_and_merge_oauth(
+    request,
+    token: str,
+    *,
+    id_correlation: str = '',
+) -> Tuple[HubUser, int]:
     """
     Verify Supabase Auth JWT, link/create the OAuth HubUser, and idempotently
     merge any Threads owned by the caller's hub_visitor_id guest cookie.
@@ -257,9 +262,17 @@ def authenticate_and_merge_oauth(request, token: str) -> Tuple[HubUser, int]:
                     owner_type=HubUser.OWNER_PUBLIC,
                 ).first()
                 if guest_user is not None and guest_user.id != oauth_user.id:
-                    merged_count = Thread.objects.filter(owner=guest_user).update(owner=oauth_user)
-                    merge_thread_summaries(source_owner=guest_user, target_owner=oauth_user)
-                    guest_user.delete()
+                    corr_id = (
+                        id_correlation
+                        or request.headers.get('X-Correlation-ID', '')
+                        or f'cor_{uuid.uuid4().hex[:12]}'
+                    )
+                    merged_ids = MergeGuestThreadsCommand().execute(
+                        source_owner=guest_user,
+                        target_owner=oauth_user,
+                        id_correlation=corr_id,
+                    )
+                    merged_count = len(merged_ids)
 
     return oauth_user, merged_count
 

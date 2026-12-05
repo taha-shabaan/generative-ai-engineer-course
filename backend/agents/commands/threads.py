@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 from typing import Any
 
 from django.db import transaction
+from django.db.models import F, Q
+from django.utils import timezone
 
 from agents import storage as media_storage
 from agents.events.bus import EventBus, get_event_bus
@@ -14,9 +17,14 @@ from agents.models import (
     HubUser,
     RagDocument,
     Thread,
+    ThreadSummary,
     purge_langgraph_checkpoints,
 )
-from agents.queries.thread_summary import delete_thread_summary, sync_thread_summary_header
+from agents.queries.thread_summary import (
+    delete_thread_summary,
+    merge_thread_summaries,
+    sync_thread_summary_header,
+)
 
 VALID_AGENT_IDS = {choice[0] for choice in Thread.AGENT_CHOICES}
 _UNSET: Any = object()
@@ -210,3 +218,148 @@ class DeleteThreadCommand:
                 },
             )
         return s3_targets
+
+
+class MergeGuestThreadsCommand:
+    """Reassign Guest Sandbox Threads and ThreadSummaries to an OAuth owner and emit agents.threads.merged."""
+
+    def execute(
+        self,
+        *,
+        source_owner: HubUser,
+        target_owner: HubUser,
+        id_correlation: str,
+        event_bus: EventBus | None = None,
+    ) -> list[str]:
+        if source_owner.id == target_owner.id:
+            return []
+
+        bus = event_bus or get_event_bus()
+        with transaction.atomic():
+            guest_threads = list(Thread.objects.select_for_update().filter(owner=source_owner))
+            merged_thread_ids = [str(thread.thread_id) for thread in guest_threads]
+            next_version = max(((thread.aggregate_version or 1) for thread in guest_threads), default=0) + 1
+
+            if merged_thread_ids:
+                Thread.objects.filter(owner=source_owner).update(
+                    owner=target_owner,
+                    aggregate_version=F('aggregate_version') + 1,
+                )
+
+            merge_thread_summaries(source_owner=source_owner, target_owner=target_owner)
+            source_owner_id = str(source_owner.id)
+            source_owner.delete()
+
+            bus.publish(
+                'agents.threads.merged',
+                aggregate_type='hub_user',
+                aggregate_id=str(target_owner.id),
+                id_correlation=id_correlation,
+                payload={
+                    'source_owner_id': source_owner_id,
+                    'target_owner_id': str(target_owner.id),
+                    'merged_thread_ids': merged_thread_ids,
+                    'aggregate_version': next_version,
+                },
+            )
+        return merged_thread_ids
+
+
+class CleanupExpiredGuestSandboxesCommand:
+    """Purge expired Guest Sandboxes, checkpoints, and ThreadSummaries, emitting agents.guest_sandbox.expired."""
+
+    def execute(
+        self,
+        *,
+        ttl_days: int = 14,
+        dry_run: bool = False,
+        id_correlation: str = '',
+        event_bus: EventBus | None = None,
+    ) -> dict[str, Any]:
+        cutoff = timezone.now() - timedelta(days=max(1, int(ttl_days)))
+
+        if dry_run:
+            expired_user_ids = list(
+                HubUser.objects.filter(
+                    owner_type=HubUser.OWNER_PUBLIC,
+                    last_active_at__lt=cutoff,
+                ).values_list('id', flat=True)
+            )
+            expired_thread_ids = (
+                [
+                    str(tid)
+                    for tid in Thread.objects.filter(owner_id__in=expired_user_ids).values_list(
+                        'thread_id', flat=True
+                    )
+                ]
+                if expired_user_ids
+                else []
+            )
+            return {
+                'deleted_users': len(expired_user_ids),
+                'deleted_threads': len(expired_thread_ids),
+                's3_targets': [],
+                'cascade_rows': 0,
+                'dry_run': True,
+            }
+
+        bus = event_bus or get_event_bus()
+        with transaction.atomic():
+            expired_users = list(
+                HubUser.objects.select_for_update().filter(
+                    owner_type=HubUser.OWNER_PUBLIC,
+                    last_active_at__lt=cutoff,
+                )
+            )
+            if not expired_users:
+                return {
+                    'deleted_users': 0,
+                    'deleted_threads': 0,
+                    's3_targets': [],
+                    'cascade_rows': 0,
+                    'dry_run': False,
+                }
+
+            user_ids = [user.id for user in expired_users]
+            threads = list(Thread.objects.filter(owner_id__in=user_ids).prefetch_related('turns'))
+            thread_ids = [str(thread.thread_id) for thread in threads]
+
+            s3_targets = media_storage.collect_s3_targets(
+                attachments=Attachment.objects.filter(owner_id__in=user_ids),
+                rag_documents=RagDocument.objects.filter(owner_id__in=user_ids),
+                turns=[turn for thread in threads for turn in thread.turns.all()],
+            )
+
+            if thread_ids:
+                purge_langgraph_checkpoints(thread_ids)
+
+            summary_filter = Q(owner_id__in=user_ids)
+            if thread_ids:
+                summary_filter |= Q(thread_id__in=thread_ids)
+            ThreadSummary.objects.filter(summary_filter).delete()
+
+            cascade_rows, _ = HubUser.objects.filter(id__in=user_ids).delete()
+
+            aggregate_id = (
+                str(user_ids[0]) if len(user_ids) == 1 else f'batch:{uuid.uuid4().hex[:12]}'
+            )
+            corr_id = id_correlation or f'cor_{uuid.uuid4().hex[:12]}'
+            bus.publish(
+                'agents.guest_sandbox.expired',
+                aggregate_type='guest_sandbox',
+                aggregate_id=aggregate_id,
+                id_correlation=corr_id,
+                payload={
+                    'expired_owner_ids': [str(uid) for uid in user_ids],
+                    'deleted_thread_ids': thread_ids,
+                    's3_targets': s3_targets,
+                },
+            )
+
+        return {
+            'deleted_users': len(user_ids),
+            'deleted_threads': len(thread_ids),
+            's3_targets': s3_targets,
+            'cascade_rows': cascade_rows,
+            'dry_run': False,
+        }
