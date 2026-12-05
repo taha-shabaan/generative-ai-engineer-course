@@ -10,6 +10,13 @@ import structlog
 from django.utils import timezone
 
 from ai_engine.context import RunContext
+from agents.budget import (
+    BudgetExceededError,
+    check_and_reserve_budget,
+    find_ollama_fallback,
+    is_local_zero_cost_model,
+    settle_budget_spend,
+)
 from agents.identity import (
     GuestQuotaExceededError,
     assert_can_start_turn,
@@ -39,6 +46,7 @@ class TurnValidationError(Exception):
         status: int,
         error_class: str = 'permanent',
         suggested_fallback_model_id: str | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
@@ -46,6 +54,7 @@ class TurnValidationError(Exception):
         self.status = status
         self.error_class = error_class
         self.suggested_fallback_model_id = suggested_fallback_model_id
+        self.extra = extra or {}
 
 
 @dataclass(frozen=True)
@@ -65,6 +74,7 @@ class PreparedTurn:
     toggles: dict[str, Any]
     location: dict[str, Any] | None
     attachment_ids: list[str]
+    reserved_usd: Decimal = Decimal('0.000000')
 
 
 def serialize_turn(turn: Turn) -> dict[str, Any]:
@@ -178,6 +188,29 @@ class TurnRunner:
             agent_id=agent_id,
         )
 
+        reserved_usd = Decimal('0.000000')
+        if not is_local_zero_cost_model(model_profile):
+            reqs = get_agent_requirements(agent_id)
+            ollama_fallback = find_ollama_fallback(
+                catalog,
+                requires_tools=reqs['tools'],
+                requires_vision=reqs['vision'],
+            )
+            try:
+                reserved_usd = check_and_reserve_budget(user_id=str(hub_user.id))
+            except BudgetExceededError as exc:
+                raise TurnValidationError(
+                    code='BUDGET_CAP_EXCEEDED',
+                    message=str(exc),
+                    status=402,
+                    error_class='permanent',
+                    suggested_fallback_model_id=ollama_fallback,
+                    extra={
+                        'budget': exc.budget_snapshot,
+                        'breached_scope': exc.breached_scope,
+                    },
+                ) from exc
+
         toggles = payload.get('toggles') if isinstance(payload.get('toggles'), dict) else {}
         location = payload.get('location') if isinstance(payload.get('location'), dict) else None
 
@@ -266,6 +299,7 @@ class TurnRunner:
             toggles=toggles,
             location=location,
             attachment_ids=attachment_ids,
+            reserved_usd=reserved_usd,
         )
 
     def stream_turn(
@@ -345,6 +379,12 @@ class TurnRunner:
                         except (InvalidOperation, ValueError):
                             pass
         except Exception as exc:
+            if not is_local_zero_cost_model(prepared.model_profile):
+                settle_budget_spend(
+                    user_id=str(prepared.thread.owner_id),
+                    reserved_usd=prepared.reserved_usd,
+                    actual_usd=cost_usd,
+                )
             failure_latency_ms = max(1, int((time.monotonic() - start_ts) * 1000))
             error_message = str(exc) or 'LLM execution failed mid-stream.'
             Run.objects.filter(run_id=prepared.run_id).update(
@@ -377,6 +417,15 @@ class TurnRunner:
 
         latency_ms = max(1, int((time.monotonic() - start_ts) * 1000))
         full_content = ''.join(chunks)
+
+        if is_local_zero_cost_model(prepared.model_profile):
+            cost_usd = Decimal('0.000000')
+        else:
+            settle_budget_spend(
+                user_id=str(prepared.thread.owner_id),
+                reserved_usd=prepared.reserved_usd,
+                actual_usd=cost_usd,
+            )
 
         assistant_turn = Turn.objects.create(
             id=prepared.assistant_turn_id,

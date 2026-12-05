@@ -1,6 +1,18 @@
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, X } from 'lucide-react';
 import type { HubThemeTokens } from '../../styles/themes';
+import type { BudgetSnapshotDto } from '../../types/api';
 import type { LocalRuntimeStatus, ModelProfile } from '../../types/domain';
+
+export interface RuntimeGuardrailIssue {
+  status: 402 | 429;
+  code: string;
+  message: string;
+  correlationId?: string;
+  retryAfterSeconds?: number;
+  breachedScope?: string;
+  budget?: BudgetSnapshotDto;
+  suggestedFallbackModelId?: string;
+}
 
 export interface CompatibilityIssue {
   code: 'CAPABILITY_MISMATCH' | 'LOCAL_RUNTIME_OFFLINE' | 'MODEL_UNAVAILABLE';
@@ -112,6 +124,90 @@ export function GuardrailBanner({ theme, issue, onSelectModel }: GuardrailBanner
           Switch to {issue.fallbackModel.name}
         </button>
       )}
+    </div>
+  );
+}
+
+interface RuntimeGuardrailBannerProps {
+  theme: HubThemeTokens;
+  guardrail: RuntimeGuardrailIssue | null;
+  selectedCurrency: string;
+  onSwitchToFallback: (modelId: string) => void;
+  onDismiss: () => void;
+}
+
+export function RuntimeGuardrailBanner({
+  theme,
+  guardrail,
+  selectedCurrency,
+  onSwitchToFallback,
+  onDismiss,
+}: RuntimeGuardrailBannerProps) {
+  if (!guardrail) {
+    return null;
+  }
+
+  const scopeKey =
+    guardrail.breachedScope === 'user_monthly' ||
+    guardrail.breachedScope === 'global_daily' ||
+    guardrail.breachedScope === 'global_monthly'
+      ? guardrail.breachedScope
+      : 'user_daily';
+  const scopeBreakdown = guardrail.budget?.[scopeKey];
+  const usdBreakdown = scopeBreakdown?.currencies?.USD;
+  const activeBreakdown =
+    selectedCurrency !== 'USD' ? scopeBreakdown?.currencies?.[selectedCurrency] : scopeBreakdown?.currencies?.EGP;
+
+  return (
+    <div
+      role="alert"
+      data-testid="runtime-guardrail-banner"
+      className={`mx-auto mb-3 flex max-w-3xl flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-xs ${theme.gatingBanner}`}
+    >
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex items-center gap-2 font-medium">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+          <span>{guardrail.message}</span>
+        </div>
+        <div className={`flex flex-wrap items-center gap-2 text-[11px] ${theme.mutedText}`}>
+          {guardrail.status === 402 && usdBreakdown && (
+            <span>
+              USD: {usdBreakdown.formatted_spent} / {usdBreakdown.formatted_cap}
+            </span>
+          )}
+          {guardrail.status === 402 && activeBreakdown && (
+            <span>
+              · {activeBreakdown.formatted_spent} / {activeBreakdown.formatted_cap}
+            </span>
+          )}
+          {guardrail.status === 429 && guardrail.retryAfterSeconds != null && (
+            <span>Retry in {guardrail.retryAfterSeconds}s</span>
+          )}
+          {guardrail.correlationId && (
+            <span className="font-mono text-[10px]">id: {guardrail.correlationId}</span>
+          )}
+        </div>
+      </div>
+
+      <div className="flex items-center gap-1.5">
+        {guardrail.status === 402 && guardrail.suggestedFallbackModelId && (
+          <button
+            type="button"
+            onClick={() => onSwitchToFallback(guardrail.suggestedFallbackModelId!)}
+            className={`rounded-xl px-2.5 py-1 text-xs font-medium transition ${theme.pillActive}`}
+          >
+            Switch to Ollama ($0.00)
+          </button>
+        )}
+        <button
+          type="button"
+          aria-label="Dismiss guardrail"
+          onClick={onDismiss}
+          className="rounded-lg p-1 hover:bg-white/10"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
     </div>
   );
 }

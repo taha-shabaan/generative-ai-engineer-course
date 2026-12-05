@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from typing import Literal
 from urllib.parse import unquote, urlparse
@@ -64,6 +65,19 @@ class BaseBackendSettings(BaseSettings):
     SECRET_GOOGLE_WORKSPACE_CLIENT_SECRET: str = ''
     ENV_GOOGLE_WORKSPACE_REDIRECT_URI: str = ''
 
+    ENV_THROTTLE_BURST_RATE: str = '30/min'
+    ENV_THROTTLE_SUSTAINED_RATE: str = '300/hour'
+
+    ENV_BUDGET_USER_DAILY_USD: float = Field(default=5.0, ge=0.0)
+    ENV_BUDGET_USER_MONTHLY_USD: float = Field(default=50.0, ge=0.0)
+    ENV_BUDGET_GLOBAL_DAILY_USD: float = Field(default=100.0, ge=0.0)
+    ENV_BUDGET_GLOBAL_MONTHLY_USD: float = Field(default=1000.0, ge=0.0)
+    ENV_BUDGET_ESTIMATED_TURN_USD: float = Field(default=0.001, ge=0.0)
+
+    ENV_FX_API_URL: str = 'https://open.er-api.com/v6/latest/USD'
+    ENV_FX_STATIC_RATES_JSON: str = '{"USD": 1.0, "EGP": 50.0}'
+    ENV_FX_ENABLED_CURRENCIES: str = 'USD,EGP'
+
     @field_validator('ENV_S3_ENDPOINT_URL')
     @classmethod
     def _validate_s3_endpoint_url(cls, value: str) -> str:
@@ -122,6 +136,37 @@ class BaseBackendSettings(BaseSettings):
     @property
     def cors_allowed_origins_list(self) -> list[str]:
         return [o.strip() for o in self.ENV_CORS_ALLOWED_ORIGINS.split(',') if o.strip()]
+
+    @property
+    def fx_enabled_currencies_list(self) -> list[str]:
+        currencies = [
+            c.strip().upper()
+            for c in self.ENV_FX_ENABLED_CURRENCIES.split(',')
+            if c.strip()
+        ]
+        if 'USD' not in currencies:
+            currencies.insert(0, 'USD')
+        return currencies
+
+    @property
+    def fx_static_rates_map(self) -> dict[str, float]:
+        rates: dict[str, float] = {'USD': 1.0, 'EGP': 50.0}
+        raw = self.ENV_FX_STATIC_RATES_JSON.strip()
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    for key, val in parsed.items():
+                        try:
+                            numeric = float(val)
+                            if numeric > 0:
+                                rates[str(key).strip().upper()] = numeric
+                        except (TypeError, ValueError):
+                            continue
+            except ValueError:
+                pass
+        rates['USD'] = 1.0
+        return rates
 
 
 class LocalBackendSettings(BaseBackendSettings):

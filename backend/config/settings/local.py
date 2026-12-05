@@ -31,6 +31,23 @@ S3_SECRET_ACCESS_KEY = _cfg.resolved_s3_secret_access_key
 S3_PRESIGNED_TTL_SECONDS = _cfg.ENV_S3_PRESIGNED_TTL_SECONDS
 S3_KEY_PREFIX = _cfg.ENV_S3_KEY_PREFIX.strip('/')
 
+BUDGET_USER_DAILY_USD = _cfg.ENV_BUDGET_USER_DAILY_USD
+BUDGET_USER_MONTHLY_USD = _cfg.ENV_BUDGET_USER_MONTHLY_USD
+BUDGET_GLOBAL_DAILY_USD = _cfg.ENV_BUDGET_GLOBAL_DAILY_USD
+BUDGET_GLOBAL_MONTHLY_USD = _cfg.ENV_BUDGET_GLOBAL_MONTHLY_USD
+BUDGET_ESTIMATED_TURN_USD = _cfg.ENV_BUDGET_ESTIMATED_TURN_USD
+FX_API_URL = _cfg.ENV_FX_API_URL
+FX_STATIC_RATES = _cfg.fx_static_rates_map
+FX_ENABLED_CURRENCIES = _cfg.fx_enabled_currencies_list
+
+REST_FRAMEWORK = {
+    **REST_FRAMEWORK,
+    'DEFAULT_THROTTLE_RATES': {
+        'visitor_burst': _cfg.ENV_THROTTLE_BURST_RATE,
+        'visitor_sustained': _cfg.ENV_THROTTLE_SUSTAINED_RATE,
+    },
+}
+
 DATABASES = {
     'default': build_postgres_database_config(_cfg, is_test_run=_is_test_run),
 }

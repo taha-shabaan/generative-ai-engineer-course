@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { SPECIALIZED_AGENTS } from '../../config/agents';
+import { useBudget } from '../../hooks/useBudget';
 import { useMediaCapture } from '../../hooks/useMediaCapture';
 import { useModelCatalog } from '../../hooks/useModelCatalog';
 import { useThreadTurnController } from '../../hooks/useThreadTurnController';
@@ -30,7 +31,12 @@ import { getHubTheme } from '../../styles/themes';
 import type { ComposerToggles, RightPanelTab, ThemeMode } from '../../types/domain';
 import { ChatMessageList } from '../chat/ChatMessageList';
 import { LiveVoiceCard } from '../chat/LiveVoiceCard';
-import { GuardrailBanner, getCompatibilityIssue } from '../models/GuardrailBanner';
+import { BudgetMeter } from '../models/BudgetMeter';
+import {
+  GuardrailBanner,
+  RuntimeGuardrailBanner,
+  getCompatibilityIssue,
+} from '../models/GuardrailBanner';
 import { ModelPickerDropdown } from '../models/ModelPickerDropdown';
 import { SidebarThreadList } from '../sidebar/SidebarThreadList';
 import { RightWorkspacePanel } from '../workspace/RightWorkspacePanel';
@@ -77,6 +83,7 @@ export function HubShell() {
   const visitor = useVisitorSession({
     onSignedOut: () => onSignedOutRef.current?.(),
   });
+  const budgetState = useBudget();
   const modelCatalog = useModelCatalog();
   const workspace = useWorkspacePanel();
   const media = useMediaCapture({
@@ -113,6 +120,7 @@ export function HubShell() {
         media.speakAssistantReply(assistantContent);
       }
       visitor.incrementGuestTurnsUsed(isNewThread);
+      void budgetState.refreshBudget();
     },
     onThreadSelected: () => setIsSidebarOpen(false),
     onNewChat: () => {
@@ -321,7 +329,13 @@ export function HubShell() {
 
         {/* Bottom Visitor Identity / Guest Sandbox Quota Card */}
         <div className={`border-t p-3 ${theme.divider}`}>
-          <div className={`rounded-xl p-3 text-xs ${theme.cardSurface}`}>
+          <BudgetMeter
+            theme={theme}
+            budget={budgetState.budget}
+            selectedCurrency={budgetState.selectedCurrency}
+            onSelectCurrency={budgetState.setSelectedCurrency}
+          />
+          <div className={`mt-2 rounded-xl p-3 text-xs ${theme.cardSurface}`}>
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 font-medium">
                 <ShieldCheck className={`h-3.5 w-3.5 ${theme.accentText}`} />
@@ -545,6 +559,16 @@ export function HubShell() {
 
         {/* Composer */}
         <div className="shrink-0 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4 sm:pb-5">
+          <RuntimeGuardrailBanner
+            theme={theme}
+            guardrail={threadController.runtimeGuardrail}
+            selectedCurrency={budgetState.selectedCurrency}
+            onSwitchToFallback={(modelId) => {
+              modelCatalog.setSelectedModelId(modelId);
+              threadController.setRuntimeGuardrail(null);
+            }}
+            onDismiss={() => threadController.setRuntimeGuardrail(null)}
+          />
           <GuardrailBanner
             theme={theme}
             issue={compatibilityIssue}

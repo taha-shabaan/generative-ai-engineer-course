@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import io
 import time
-from datetime import timedelta
+from datetime import date, datetime, timedelta, timezone as dt_timezone
+from decimal import Decimal
 from typing import Any
 
 import structlog
 from celery import shared_task
 from django.db import connection, transaction
+from django.db.models import Count, Sum
 from django.utils import timezone
 
 from agents import storage as media_storage
+from agents.budget import sync_daily_spend_counters, sync_fx_rates_to_cache
 from agents.models import (
     LANGGRAPH_CHECKPOINT_TABLES,
     Attachment,
+    DailyCostRollup,
     HubUser,
     RagDocument,
     Run,
@@ -350,3 +354,105 @@ def cleanup_expired_guest_sandboxes(*, ttl_days: int = 14) -> dict[str, int]:
         'deleted_threads': len(thread_ids),
         'deleted_s3_objects': deleted_s3,
     }
+
+
+@shared_task(name='agents.tasks.rollup_daily_usd_costs')
+def rollup_daily_usd_costs(*, target_date: str | None = None) -> dict[str, Any]:
+    """Aggregate canonical USD Run costs for target_date (UTC) into DailyCostRollup and sync Redis."""
+    if target_date:
+        day = date.fromisoformat(target_date)
+    else:
+        day = datetime.now(dt_timezone.utc).date()
+
+    day_start = datetime(day.year, day.month, day.day, tzinfo=dt_timezone.utc)
+    day_end = day_start + timedelta(days=1)
+    month_start = datetime(day.year, day.month, 1, tzinfo=dt_timezone.utc)
+
+    daily_rows = list(
+        Run.objects.filter(created_at__gte=day_start, created_at__lt=day_end)
+        .values('owner_id')
+        .annotate(
+            total_cost=Sum('cost_usd'),
+            total_tokens=Sum('total_tokens'),
+            run_count=Count('run_id'),
+        )
+    )
+
+    per_user_daily: dict[str, Decimal] = {}
+    global_daily_cost = Decimal('0.000000')
+    global_daily_tokens = 0
+    global_daily_runs = 0
+
+    for row in daily_rows:
+        owner_id = row['owner_id']
+        cost = row['total_cost'] or Decimal('0.000000')
+        tokens = int(row['total_tokens'] or 0)
+        count = int(row['run_count'] or 0)
+        per_user_daily[str(owner_id)] = cost
+        global_daily_cost += cost
+        global_daily_tokens += tokens
+        global_daily_runs += count
+        DailyCostRollup.objects.update_or_create(
+            date=day,
+            owner_id=owner_id,
+            defaults={
+                'total_cost_usd': cost,
+                'total_tokens': tokens,
+                'run_count': count,
+            },
+        )
+
+    DailyCostRollup.objects.update_or_create(
+        date=day,
+        owner=None,
+        defaults={
+            'total_cost_usd': global_daily_cost,
+            'total_tokens': global_daily_tokens,
+            'run_count': global_daily_runs,
+        },
+    )
+
+    monthly_rows = list(
+        Run.objects.filter(created_at__gte=month_start, created_at__lt=day_end)
+        .values('owner_id')
+        .annotate(total_cost=Sum('cost_usd'))
+    )
+    per_user_monthly: dict[str, Decimal] = {}
+    global_monthly_cost = Decimal('0.000000')
+    for row in monthly_rows:
+        cost = row['total_cost'] or Decimal('0.000000')
+        per_user_monthly[str(row['owner_id'])] = cost
+        global_monthly_cost += cost
+
+    sync_daily_spend_counters(
+        day_str=day.strftime('%Y-%m-%d'),
+        month_str=day.strftime('%Y-%m'),
+        per_user_daily_usd=per_user_daily,
+        global_daily_usd=global_daily_cost,
+        per_user_monthly_usd=per_user_monthly,
+        global_monthly_usd=global_monthly_cost,
+    )
+
+    _logger.info(
+        'maintenance.cost_rollup.completed',
+        date=day.isoformat(),
+        user_count=len(per_user_daily),
+        global_cost_usd=str(global_daily_cost),
+    )
+    return {
+        'date': day.isoformat(),
+        'user_count': len(per_user_daily),
+        'global_cost_usd': str(global_daily_cost),
+    }
+
+
+@shared_task(name='agents.tasks.sync_fx_rates')
+def sync_fx_rates() -> dict[str, Any]:
+    """Refresh USD FX rates into Redis cache with static fallback."""
+    result = sync_fx_rates_to_cache()
+    _logger.info(
+        'maintenance.fx_rates.synced',
+        source=result['source'],
+        currencies=list(result['rates'].keys()),
+    )
+    return result

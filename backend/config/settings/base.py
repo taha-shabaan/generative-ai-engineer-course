@@ -96,4 +96,24 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'agents.tasks.cleanup_expired_guest_sandboxes',
         'schedule': 24 * 60 * 60,
     },
+    'rollup-daily-usd-costs': {
+        'task': 'agents.tasks.rollup_daily_usd_costs',
+        'schedule': 24 * 60 * 60,
+    },
+    'sync-fx-rates': {
+        'task': 'agents.tasks.sync_fx_rates',
+        'schedule': 24 * 60 * 60,
+    },
+}
+
+REST_FRAMEWORK = {
+    'DEFAULT_THROTTLE_CLASSES': [
+        'agents.throttling.VisitorBurstThrottle',
+        'agents.throttling.VisitorSustainedThrottle',
+    ],
+    'DEFAULT_THROTTLE_RATES': {
+        'visitor_burst': '30/min',
+        'visitor_sustained': '300/hour',
+    },
+    'EXCEPTION_HANDLER': 'agents.throttling.custom_exception_handler',
 }
