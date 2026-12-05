@@ -342,3 +342,45 @@ class Run(models.Model):
     def __str__(self) -> str:
         return f'{self.run_id} ({self.run_kind}:{self.status})'
 
+
+class DailyCostRollup(models.Model):
+    """Daily canonical USD cost rollup per HubUser and globally (owner=None)."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    date = models.DateField(db_index=True)
+    owner = models.ForeignKey(
+        HubUser,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='daily_cost_rollups',
+    )
+    total_cost_usd = models.DecimalField(
+        max_digits=12,
+        decimal_places=6,
+        default=Decimal('0.000000'),
+    )
+    run_count = models.PositiveIntegerField(default=0)
+    total_tokens = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'daily_cost_rollups'
+        ordering = ['-date']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['date', 'owner'],
+                name='uniq_daily_cost_rollup_date_owner',
+            ),
+            models.UniqueConstraint(
+                fields=['date'],
+                condition=models.Q(owner__isnull=True),
+                name='uniq_daily_cost_rollup_global_date',
+            ),
+        ]
+
+    def __str__(self) -> str:
+        scope = str(self.owner_id) if self.owner_id else 'global'
+        return f'{self.date}:{scope}=${self.total_cost_usd}'
+
+

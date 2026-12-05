@@ -15,6 +15,13 @@ from rest_framework.views import APIView
 
 from agents import multimodal
 from agents import storage as media_storage
+from agents.budget import (
+    BudgetExceededError,
+    build_budget_snapshot,
+    check_and_reserve_budget,
+    find_ollama_fallback,
+    settle_budget_spend,
+)
 from agents.models import Attachment, HubUser, RagDocument, Run, Thread, Turn, WorkspaceSheet, purge_langgraph_checkpoints
 from agents.observability import sanitize_payload
 
@@ -111,6 +118,7 @@ def _error_response(
     signed_cookie: str | None,
     error_class: str = 'permanent',
     suggested_fallback_model_id: str | None = None,
+    extra: dict | None = None,
 ) -> Response:
     payload: dict = {
         'code': code,
@@ -120,6 +128,8 @@ def _error_response(
     }
     if suggested_fallback_model_id:
         payload['suggested_fallback_model_id'] = suggested_fallback_model_id
+    if extra:
+        payload.update(extra)
     return _json_response(
         payload,
         status=status,
@@ -649,6 +659,7 @@ class ChatView(APIView):
                 signed_cookie=signed_cookie,
                 error_class=exc.error_class,
                 suggested_fallback_model_id=exc.suggested_fallback_model_id,
+                extra=exc.extra,
             )
 
         def event_stream():
@@ -754,12 +765,36 @@ class VoiceTranscribeView(APIView):
         mime_type = (audio_file.content_type or 'audio/webm').split(';')[0].strip().lower()
         audio_filename = audio_file.name or 'voice-input.webm'
         try:
+            reserved_usd = check_and_reserve_budget(user_id=str(hub_user.id))
+        except BudgetExceededError as exc:
+            ollama_fallback = find_ollama_fallback(get_models_catalog())
+            return _error_response(
+                code='BUDGET_CAP_EXCEEDED',
+                message=str(exc),
+                status=402,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+                error_class='permanent',
+                suggested_fallback_model_id=ollama_fallback,
+                extra={
+                    'budget': exc.budget_snapshot,
+                    'breached_scope': exc.breached_scope,
+                },
+            )
+
+        try:
             result = multimodal.transcribe_audio(
                 audio_bytes=raw_bytes,
                 filename=audio_filename,
                 mime_type=mime_type,
             )
+            settle_budget_spend(
+                user_id=str(hub_user.id),
+                reserved_usd=reserved_usd,
+                actual_usd=result.get('cost_usd', reserved_usd),
+            )
         except multimodal.SttUnavailableError as exc:
+            settle_budget_spend(user_id=str(hub_user.id), reserved_usd=reserved_usd, actual_usd=0)
             return _error_response(
                 code='STT_UNAVAILABLE',
                 message=str(exc),
@@ -769,6 +804,7 @@ class VoiceTranscribeView(APIView):
                 error_class='degraded',
             )
         except Exception as exc:
+            settle_budget_spend(user_id=str(hub_user.id), reserved_usd=reserved_usd, actual_usd=0)
             return _error_response(
                 code='STT_PROVIDER_ERROR',
                 message=str(exc) or 'Speech-to-text transcription failed.',
@@ -1372,11 +1408,30 @@ class RunDetailView(APIView):
         )
 
 
+class BudgetView(APIView):
+    """Return canonical USD Budget Cap spend/limits alongside USD, EGP, and configured currencies."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def get(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        snapshot = build_budget_snapshot(user_id=str(hub_user.id))
+        return _json_response(
+            snapshot,
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+
 class HealthView(APIView):
     """Readiness probe checking live Postgres and Redis connectivity."""
 
     authentication_classes = []
     permission_classes = [AllowAny]
+    throttle_classes = []
 
     def get(self, request):
         correlation_id = _correlation_id_from(request)

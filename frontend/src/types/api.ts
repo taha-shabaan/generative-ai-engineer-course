@@ -12,6 +12,36 @@ import type {
   VisitorIdentity,
 } from './domain';
 
+export interface CurrencyAmountDto {
+  rate: number;
+  spent: number;
+  cap: number;
+  remaining: number;
+  formatted_spent: string;
+  formatted_cap: string;
+  formatted_remaining: string;
+}
+
+export interface BudgetScopeDto {
+  spent_usd: number;
+  cap_usd: number;
+  remaining_usd: number;
+  percent_used: number;
+  exceeded: boolean;
+  currencies: Record<string, CurrencyAmountDto>;
+}
+
+export interface BudgetSnapshotDto {
+  canonical_currency: 'USD';
+  enabled_currencies: string[];
+  fx_rates: Record<string, number>;
+  fx_source: 'redis' | 'static_fallback' | string;
+  user_daily: BudgetScopeDto;
+  user_monthly: BudgetScopeDto;
+  global_daily: BudgetScopeDto;
+  global_monthly: BudgetScopeDto;
+}
+
 export interface ApiErrorPayload {
   code: string;
   message: string;
@@ -19,6 +49,9 @@ export interface ApiErrorPayload {
   id_correlation?: string;
   suggested_fallback_model_id?: string;
   error_class?: ErrorClass;
+  retry_after_seconds?: number;
+  breached_scope?: string;
+  budget?: BudgetSnapshotDto;
 }
 
 export interface AuthMeDto {

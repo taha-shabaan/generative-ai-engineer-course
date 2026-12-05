@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { streamChatTurn } from '../api/chat';
 import { ApiError } from '../api/client';
 import { deleteThread, fetchThreads, updateThread } from '../api/threads';
+import type { RuntimeGuardrailIssue } from '../components/models/GuardrailBanner';
 import { getAgentMeta, type SpecializedAgentMeta } from '../config/agents';
 import type { TurnDto, UploadResponseDto } from '../types/api';
 import type {
@@ -57,6 +58,8 @@ export interface ThreadTurnControllerState {
   setSearchQuery: React.Dispatch<React.SetStateAction<string>>;
   threadActionError: string | null;
   setThreadActionError: React.Dispatch<React.SetStateAction<string | null>>;
+  runtimeGuardrail: RuntimeGuardrailIssue | null;
+  setRuntimeGuardrail: React.Dispatch<React.SetStateAction<RuntimeGuardrailIssue | null>>;
   isStreaming: boolean;
   activeThreadArtifacts: Artifact[];
   handleSelectThread: (threadId: string) => void;
@@ -146,6 +149,7 @@ export function useThreadTurnController(
   const [activeAgentId, setActiveAgentId] = useState<AgentId>('general');
   const [searchQuery, setSearchQuery] = useState('');
   const [threadActionError, setThreadActionError] = useState<string | null>(null);
+  const [runtimeGuardrail, setRuntimeGuardrail] = useState<RuntimeGuardrailIssue | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const searchMountedRef = useRef(false);
 
@@ -310,6 +314,7 @@ export function useThreadTurnController(
     setDraftPrompt('');
     clearPendingAttachments();
     setThreadActionError(null);
+    setRuntimeGuardrail(null);
     setIsStreaming(true);
 
     if (isNewThread) {
@@ -440,13 +445,26 @@ export function useThreadTurnController(
         }
       }
     } catch (err) {
-      const message =
-        err instanceof ApiError
-          ? err.message
-          : err instanceof Error
+      if (err instanceof ApiError && (err.status === 402 || err.status === 429)) {
+        setRuntimeGuardrail({
+          status: err.status,
+          code: err.code,
+          message: err.message,
+          correlationId: err.correlationId,
+          retryAfterSeconds: err.retryAfterSeconds,
+          breachedScope: err.breachedScope,
+          budget: err.budget,
+          suggestedFallbackModelId: err.suggestedFallbackModelId,
+        });
+      } else {
+        const message =
+          err instanceof ApiError
             ? err.message
-            : 'Unable to complete chat turn';
-      setThreadActionError(message);
+            : err instanceof Error
+              ? err.message
+              : 'Unable to complete chat turn';
+        setThreadActionError(message);
+      }
       setThreads((prev) =>
         rollbackOptimisticTurn(prev, currentThreadId, currentAssistantId, isNewThread),
       );
@@ -476,6 +494,8 @@ export function useThreadTurnController(
     setSearchQuery,
     threadActionError,
     setThreadActionError,
+    runtimeGuardrail,
+    setRuntimeGuardrail,
     isStreaming,
     activeThreadArtifacts,
     handleSelectThread,
