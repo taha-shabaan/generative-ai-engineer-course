@@ -33,6 +33,8 @@ class BaseBackendSettings(BaseSettings):
         'http://localhost:5173,http://127.0.0.1:5173,'
         'http://localhost:5174,http://127.0.0.1:5174'
     )
+    ENV_CSRF_TRUSTED_ORIGINS: str = ''
+    ENV_COOKIE_DOMAIN: str = ''
 
     ENV_DATABASE_URL: str = ''
     ENV_TEST_DATABASE_URL: str = ''
@@ -136,6 +138,16 @@ class BaseBackendSettings(BaseSettings):
     @property
     def cors_allowed_origins_list(self) -> list[str]:
         return [o.strip() for o in self.ENV_CORS_ALLOWED_ORIGINS.split(',') if o.strip()]
+
+    @property
+    def csrf_trusted_origins_list(self) -> list[str]:
+        if self.ENV_CSRF_TRUSTED_ORIGINS.strip():
+            return [o.strip() for o in self.ENV_CSRF_TRUSTED_ORIGINS.split(',') if o.strip()]
+        return self.cors_allowed_origins_list
+
+    @property
+    def cookie_domain(self) -> str | None:
+        return self.ENV_COOKIE_DOMAIN.strip() or None
 
     @property
     def fx_enabled_currencies_list(self) -> list[str]:

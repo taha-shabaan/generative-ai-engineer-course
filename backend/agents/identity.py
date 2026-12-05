@@ -387,6 +387,7 @@ def attach_visitor_cookie(response, signed_cookie_value: Optional[str]) -> None:
         httponly=True,
         samesite='Lax',
         secure=not settings.DEBUG,
+        domain=getattr(settings, 'SESSION_COOKIE_DOMAIN', None),
     )
 
 
@@ -398,12 +399,21 @@ def attach_oauth_session_cookie(response, signed_cookie_value: str) -> None:
         httponly=True,
         samesite='Lax',
         secure=not settings.DEBUG,
+        domain=getattr(settings, 'SESSION_COOKIE_DOMAIN', None),
     )
 
 
 def clear_visitor_cookie(response) -> None:
-    response.delete_cookie(VISITOR_COOKIE_NAME, samesite='Lax')
+    response.delete_cookie(
+        VISITOR_COOKIE_NAME,
+        samesite='Lax',
+        domain=getattr(settings, 'SESSION_COOKIE_DOMAIN', None),
+    )
 
 
 def clear_oauth_session_cookie(response) -> None:
-    response.delete_cookie(OAUTH_SESSION_COOKIE_NAME, samesite='Lax')
+    response.delete_cookie(
+        OAUTH_SESSION_COOKIE_NAME,
+        samesite='Lax',
+        domain=getattr(settings, 'SESSION_COOKIE_DOMAIN', None),
+    )
