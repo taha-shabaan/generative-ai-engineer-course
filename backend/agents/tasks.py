@@ -494,3 +494,55 @@ def sync_fx_rates() -> dict[str, Any]:
         return result
     finally:
         clear_run_context()
+
+
+@shared_task(name='agents.tasks.dispatch_outbox_event_task')
+def dispatch_outbox_event_task(event_id: str) -> dict[str, Any]:
+    """Fast-path on_commit task that leases and fans out a single OutboxEvent."""
+    from agents.events.bus import dispatch_outbox_events
+
+    dispatched = dispatch_outbox_events(event_ids=[event_id], eager=False)
+    return {'event_id': event_id, 'dispatched': dispatched}
+
+
+@shared_task(name='agents.tasks.sweep_outbox_events')
+def sweep_outbox_events(*, batch_size: int = 100) -> dict[str, Any]:
+    """15-second Celery Beat sweeper for pending and stale-locked OutboxEvent rows."""
+    from agents.events.bus import dispatch_outbox_events
+
+    dispatched = dispatch_outbox_events(batch_size=batch_size, eager=False)
+    return {'dispatched': dispatched}
+
+
+@shared_task(bind=True, name='agents.tasks.consume_outbox_event_task', max_retries=3)
+def consume_outbox_event_task(
+    self,
+    *,
+    event_id: str,
+    consumer_name: str,
+) -> dict[str, Any]:
+    """Execute one isolated Domain Event consumer with exponential-backoff retries."""
+    from agents.events.bus import MAX_CONSUMER_RETRIES, consume_outbox_event
+
+    def _celery_retry(countdown: float, exc: Exception) -> None:
+        raise self.retry(exc=exc, countdown=countdown)
+
+    attempt = int(getattr(self.request, 'retries', 0) or 0)
+    status = consume_outbox_event(
+        event_id=event_id,
+        consumer_name=consumer_name,
+        attempt=attempt,
+        max_retries=MAX_CONSUMER_RETRIES,
+        eager=False,
+        retry_callback=_celery_retry,
+    )
+    return {'event_id': event_id, 'consumer_name': consumer_name, 'status': status}
+
+
+@shared_task(name='agents.tasks.prune_outbox_events')
+def prune_outbox_events(*, days: int = 30) -> dict[str, Any]:
+    """Prune dispatched OutboxEvent rows older than 30 days."""
+    from agents.events.bus import prune_dispatched_outbox_events
+
+    deleted = prune_dispatched_outbox_events(days=days)
+    return {'deleted': deleted}

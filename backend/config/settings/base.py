@@ -107,6 +107,14 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'agents.tasks.sync_fx_rates',
         'schedule': 24 * 60 * 60,
     },
+    'sweep-outbox-events': {
+        'task': 'agents.tasks.sweep_outbox_events',
+        'schedule': 15,
+    },
+    'prune-outbox-events': {
+        'task': 'agents.tasks.prune_outbox_events',
+        'schedule': 24 * 60 * 60,
+    },
 }
 
 REST_FRAMEWORK = {
