@@ -1,6 +1,13 @@
 import { apiRequest } from './client';
-import { mapAuthMeDto, type AuthMeDto } from '../types/api';
-import type { VisitorIdentity } from '../types/domain';
+import {
+  mapAuthMeDto,
+  mapWorkspaceOAuthConnectDto,
+  mapWorkspaceOAuthStatusDto,
+  type AuthMeDto,
+  type WorkspaceOAuthConnectDto,
+  type WorkspaceOAuthStatusDto,
+} from '../types/api';
+import type { VisitorIdentity, WorkspaceOAuthConnect, WorkspaceOAuthStatus } from '../types/domain';
 
 export async function fetchAuthMe(): Promise<VisitorIdentity> {
   const dto = await apiRequest<AuthMeDto>('/api/auth/me', { method: 'GET' });
@@ -19,8 +26,42 @@ export async function logoutUser(): Promise<void> {
   await apiRequest<void>('/api/auth/logout', { method: 'POST' });
 }
 
+export async function connectGoogleWorkspace(redirectUri?: string): Promise<WorkspaceOAuthConnect> {
+  const dto = await apiRequest<WorkspaceOAuthConnectDto>('/api/workspace/oauth/connect', {
+    method: 'POST',
+    body: redirectUri ? { redirect_uri: redirectUri } : {},
+  });
+  return mapWorkspaceOAuthConnectDto(dto);
+}
+
+export async function completeGoogleWorkspaceCallback(
+  code: string,
+  state: string,
+  redirectUri?: string,
+): Promise<WorkspaceOAuthStatus> {
+  const dto = await apiRequest<WorkspaceOAuthStatusDto>('/api/workspace/oauth/callback', {
+    method: 'POST',
+    body: {
+      code,
+      state,
+      ...(redirectUri ? { redirect_uri: redirectUri } : {}),
+    },
+  });
+  return mapWorkspaceOAuthStatusDto(dto);
+}
+
+export async function disconnectGoogleWorkspace(): Promise<WorkspaceOAuthStatus> {
+  const dto = await apiRequest<WorkspaceOAuthStatusDto>('/api/workspace/oauth/disconnect', {
+    method: 'POST',
+    body: {},
+  });
+  return mapWorkspaceOAuthStatusDto(dto);
+}
+
 export interface OAuthCallbackParams {
   accessToken: string | null;
+  workspaceCode?: string | null;
+  workspaceState?: string | null;
   error: string | null;
   hasCallbackParams: boolean;
 }
@@ -53,6 +94,16 @@ export function extractOAuthCallbackFromUrl(hash: string, search: string): OAuth
   }
 
   const code = searchParams.get('code');
+  const state = searchParams.get('state');
+  if (code && code.trim() && state && state.trim()) {
+    return {
+      accessToken: null,
+      workspaceCode: code.trim(),
+      workspaceState: state.trim(),
+      error: null,
+      hasCallbackParams: true,
+    };
+  }
   if (code && code.trim()) {
     return {
       accessToken: null,

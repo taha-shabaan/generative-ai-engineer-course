@@ -35,6 +35,8 @@ jobs:
           python-version: '3.13'
       - name: Install backend dependencies
         run: pip install -r backend/requirements.txt
+      - name: Lint backend
+        run: ruff check backend/agents backend/ai_engine
       - name: Django system check
         run: python backend/manage.py check
       - name: Run agents tests

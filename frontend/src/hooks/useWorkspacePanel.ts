@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { enqueueBulkEmailReport } from '../api/email';
 import { fetchSheetsWorkspace, saveSheetsWorkspace } from '../api/sheets';
 import { uploadRagDocument } from '../api/uploads';
-import type { RagDoc, SheetRow } from '../types/domain';
+import type { BulkEmailReportResult, RagDoc, SheetRow } from '../types/domain';
 
 export interface SheetsApiAdapter {
   fetchSheetsWorkspace: typeof fetchSheetsWorkspace;
@@ -12,9 +13,14 @@ export interface WorkspaceUploadsApiAdapter {
   uploadRagDocument: typeof uploadRagDocument;
 }
 
+export interface WorkspaceEmailApiAdapter {
+  enqueueBulkEmailReport: typeof enqueueBulkEmailReport;
+}
+
 export interface UseWorkspacePanelOptions {
   sheetsApi?: SheetsApiAdapter;
   uploadsApi?: WorkspaceUploadsApiAdapter;
+  emailApi?: WorkspaceEmailApiAdapter;
 }
 
 export interface WorkspacePanelState {
@@ -26,8 +32,14 @@ export interface WorkspacePanelState {
   ragDocs: RagDoc[];
   activeRagDocIds: string[];
   isUploadingRag: boolean;
+  ragUploadProgress: { stage: string; percent: number } | null;
   ragUploadError: string | null;
+  isSendingBulkEmail: boolean;
+  bulkEmailProgress: { stage: string; percent: number } | null;
+  bulkEmailResult: BulkEmailReportResult | null;
+  bulkEmailError: string | null;
   onUploadRagPdf: (file: File) => void;
+  onSendBulkEmailReport: (params: { recipients: string[]; subject: string; body: string }) => void;
   onToggleRagDoc: (docId: string) => void;
   onSheetCellChange: (rowId: number, field: keyof Omit<SheetRow, 'id'>, value: string) => void;
   onToggleSheetRowStatus: (rowId: number) => void;
@@ -44,11 +56,19 @@ const DEFAULT_UPLOADS_API: WorkspaceUploadsApiAdapter = {
   uploadRagDocument,
 };
 
+const DEFAULT_EMAIL_API: WorkspaceEmailApiAdapter = {
+  enqueueBulkEmailReport,
+};
+
 /**
  * Manages the right workspace panel state: SheetRow load/edit/save and RagDoc upload/toggle.
  */
 export function useWorkspacePanel(options: UseWorkspacePanelOptions = {}): WorkspacePanelState {
-  const { sheetsApi = DEFAULT_SHEETS_API, uploadsApi = DEFAULT_UPLOADS_API } = options;
+  const {
+    sheetsApi = DEFAULT_SHEETS_API,
+    uploadsApi = DEFAULT_UPLOADS_API,
+    emailApi = DEFAULT_EMAIL_API,
+  } = options;
 
   const [sheetName, setSheetName] = useState('Q4_AI_Hub_Tracker');
   const [sheetMode, setSheetMode] = useState<'oauth' | 'sandbox'>('sandbox');
@@ -59,7 +79,12 @@ export function useWorkspacePanel(options: UseWorkspacePanelOptions = {}): Works
 
   const [ragDocs, setRagDocs] = useState<RagDoc[]>([]);
   const [isUploadingRag, setIsUploadingRag] = useState(false);
+  const [ragUploadProgress, setRagUploadProgress] = useState<{ stage: string; percent: number } | null>(null);
   const [ragUploadError, setRagUploadError] = useState<string | null>(null);
+  const [isSendingBulkEmail, setIsSendingBulkEmail] = useState(false);
+  const [bulkEmailProgress, setBulkEmailProgress] = useState<{ stage: string; percent: number } | null>(null);
+  const [bulkEmailResult, setBulkEmailResult] = useState<BulkEmailReportResult | null>(null);
+  const [bulkEmailError, setBulkEmailError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -84,28 +109,49 @@ export function useWorkspacePanel(options: UseWorkspacePanelOptions = {}): Works
 
   const onUploadRagPdf = (file: File) => {
     setIsUploadingRag(true);
+    setRagUploadProgress({ stage: 'uploading', percent: 0 });
     setRagUploadError(null);
     void uploadsApi
-      .uploadRagDocument(file)
-      .then((dto) => {
-        setRagDocs((prev) => [
-          {
-            id: dto.id,
-            name: dto.name,
-            pages: dto.pages,
-            chunks: dto.chunks,
-            size: dto.size,
-            status: dto.status,
-            active: true,
-          },
-          ...prev,
-        ]);
+      .uploadRagDocument(file, {
+        onProgress: (run) => {
+          const stage = typeof run.progress?.stage === 'string' ? run.progress.stage : run.status;
+          const percent = typeof run.progress?.percent === 'number' ? run.progress.percent : 0;
+          setRagUploadProgress({ stage, percent });
+        },
+      })
+      .then((doc) => {
+        setRagDocs((prev) => [{ ...doc, active: true }, ...prev]);
       })
       .catch((err) => {
         setRagUploadError(err instanceof Error ? err.message : 'PDF upload failed');
       })
       .finally(() => {
         setIsUploadingRag(false);
+        setRagUploadProgress(null);
+      });
+  };
+
+  const onSendBulkEmailReport = (params: { recipients: string[]; subject: string; body: string }) => {
+    setIsSendingBulkEmail(true);
+    setBulkEmailProgress({ stage: 'queued', percent: 0 });
+    setBulkEmailError(null);
+    void emailApi
+      .enqueueBulkEmailReport(params, {
+        onProgress: (run) => {
+          const stage = typeof run.progress?.stage === 'string' ? run.progress.stage : run.status;
+          const percent = typeof run.progress?.percent === 'number' ? run.progress.percent : 0;
+          setBulkEmailProgress({ stage, percent });
+        },
+      })
+      .then((result) => {
+        setBulkEmailResult(result);
+      })
+      .catch((err) => {
+        setBulkEmailError(err instanceof Error ? err.message : 'Bulk email report failed');
+      })
+      .finally(() => {
+        setIsSendingBulkEmail(false);
+        setBulkEmailProgress(null);
       });
   };
 
@@ -186,8 +232,14 @@ export function useWorkspacePanel(options: UseWorkspacePanelOptions = {}): Works
     ragDocs,
     activeRagDocIds,
     isUploadingRag,
+    ragUploadProgress,
     ragUploadError,
+    isSendingBulkEmail,
+    bulkEmailProgress,
+    bulkEmailResult,
+    bulkEmailError,
     onUploadRagPdf,
+    onSendBulkEmailReport,
     onToggleRagDoc,
     onSheetCellChange,
     onToggleSheetRowStatus,

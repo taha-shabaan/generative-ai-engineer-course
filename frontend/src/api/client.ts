@@ -1,6 +1,6 @@
 import { envConfig } from '../config/env';
-import type { ApiErrorPayload } from '../types/api';
-import type { ErrorClass } from '../types/domain';
+import { mapBudgetSnapshotDto, type ApiErrorPayload } from '../types/api';
+import type { BudgetSnapshot, ErrorClass } from '../types/domain';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -8,6 +8,9 @@ export class ApiError extends Error {
   readonly errorClass: ErrorClass;
   readonly correlationId: string;
   readonly suggestedFallbackModelId?: string;
+  readonly retryAfterSeconds?: number;
+  readonly breachedScope?: string;
+  readonly budget?: BudgetSnapshot;
 
   constructor(params: {
     message: string;
@@ -16,6 +19,9 @@ export class ApiError extends Error {
     errorClass: ErrorClass;
     correlationId: string;
     suggestedFallbackModelId?: string;
+    retryAfterSeconds?: number;
+    breachedScope?: string;
+    budget?: BudgetSnapshot;
   }) {
     super(params.message);
     this.name = 'ApiError';
@@ -24,6 +30,9 @@ export class ApiError extends Error {
     this.errorClass = params.errorClass;
     this.correlationId = params.correlationId;
     this.suggestedFallbackModelId = params.suggestedFallbackModelId;
+    this.retryAfterSeconds = params.retryAfterSeconds;
+    this.breachedScope = params.breachedScope;
+    this.budget = params.budget;
   }
 }
 
@@ -116,6 +125,9 @@ export async function apiFetchRaw(path: string, options: RequestOptions = {}): P
       errorClass: payload.error_class ?? classifyHttpStatus(response.status),
       correlationId: payload.id_correlation ?? correlationId,
       suggestedFallbackModelId: payload.suggested_fallback_model_id,
+      retryAfterSeconds: payload.retry_after_seconds,
+      breachedScope: payload.breached_scope,
+      budget: payload.budget ? mapBudgetSnapshotDto(payload.budget) : undefined,
     });
   }
 

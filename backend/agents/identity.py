@@ -15,7 +15,8 @@ from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 
-from agents.models import HubUser, Thread
+from agents.commands import MergeGuestThreadsCommand
+from agents.models import HubUser
 
 VISITOR_COOKIE_NAME = 'hub_visitor_id'
 VISITOR_COOKIE_MAX_AGE = 30 * 24 * 60 * 60  # 30 days
@@ -202,7 +203,12 @@ def verify_supabase_jwt(
     return claims
 
 
-def authenticate_and_merge_oauth(request, token: str) -> Tuple[HubUser, int]:
+def authenticate_and_merge_oauth(
+    request,
+    token: str,
+    *,
+    id_correlation: str = '',
+) -> Tuple[HubUser, int]:
     """
     Verify Supabase Auth JWT, link/create the OAuth HubUser, and idempotently
     merge any Threads owned by the caller's hub_visitor_id guest cookie.
@@ -256,8 +262,17 @@ def authenticate_and_merge_oauth(request, token: str) -> Tuple[HubUser, int]:
                     owner_type=HubUser.OWNER_PUBLIC,
                 ).first()
                 if guest_user is not None and guest_user.id != oauth_user.id:
-                    merged_count = Thread.objects.filter(owner=guest_user).update(owner=oauth_user)
-                    guest_user.delete()
+                    corr_id = (
+                        id_correlation
+                        or request.headers.get('X-Correlation-ID', '')
+                        or f'cor_{uuid.uuid4().hex[:12]}'
+                    )
+                    merged_ids = MergeGuestThreadsCommand().execute(
+                        source_owner=guest_user,
+                        target_owner=oauth_user,
+                        id_correlation=corr_id,
+                    )
+                    merged_count = len(merged_ids)
 
     return oauth_user, merged_count
 
@@ -350,9 +365,12 @@ def resolve_or_create_visitor(request) -> Tuple[HubUser, Optional[str]]:
 
 def build_auth_me_payload(hub_user: HubUser) -> dict:
     """Serialize HubUser into the AuthMeDto contract."""
+    from agents.workspace_oauth import get_workspace_status
+
     is_public = hub_user.owner_type == HubUser.OWNER_PUBLIC
     threads_rel = getattr(hub_user, 'threads', None)
     threads_used = threads_rel.count() if threads_rel is not None else 0
+    workspace_status = get_workspace_status(hub_user)
 
     return {
         'owner_type': hub_user.owner_type,
@@ -360,6 +378,8 @@ def build_auth_me_payload(hub_user: HubUser) -> dict:
         'display_name': hub_user.display_name or None,
         'email': hub_user.email or None,
         'avatar_url': hub_user.avatar_url or None,
+        'workspace_connected': workspace_status['connected'],
+        'workspace_scopes': workspace_status['scopes'],
         'quota': {
             'turns_used': hub_user.turns_used_24h,
             'turns_limit': GUEST_TURNS_LIMIT,
@@ -382,6 +402,7 @@ def attach_visitor_cookie(response, signed_cookie_value: Optional[str]) -> None:
         httponly=True,
         samesite='Lax',
         secure=not settings.DEBUG,
+        domain=getattr(settings, 'SESSION_COOKIE_DOMAIN', None),
     )
 
 
@@ -393,12 +414,21 @@ def attach_oauth_session_cookie(response, signed_cookie_value: str) -> None:
         httponly=True,
         samesite='Lax',
         secure=not settings.DEBUG,
+        domain=getattr(settings, 'SESSION_COOKIE_DOMAIN', None),
     )
 
 
 def clear_visitor_cookie(response) -> None:
-    response.delete_cookie(VISITOR_COOKIE_NAME, samesite='Lax')
+    response.delete_cookie(
+        VISITOR_COOKIE_NAME,
+        samesite='Lax',
+        domain=getattr(settings, 'SESSION_COOKIE_DOMAIN', None),
+    )
 
 
 def clear_oauth_session_cookie(response) -> None:
-    response.delete_cookie(OAUTH_SESSION_COOKIE_NAME, samesite='Lax')
+    response.delete_cookie(
+        OAUTH_SESSION_COOKIE_NAME,
+        samesite='Lax',
+        domain=getattr(settings, 'SESSION_COOKIE_DOMAIN', None),
+    )

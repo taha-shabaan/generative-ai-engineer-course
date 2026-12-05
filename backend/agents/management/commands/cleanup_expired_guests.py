@@ -1,10 +1,8 @@
-from datetime import timedelta
+import uuid
 
 from django.core.management.base import BaseCommand
-from django.db import transaction
-from django.utils import timezone
 
-from agents.models import HubUser, Thread, purge_langgraph_checkpoints
+from agents.commands import CleanupExpiredGuestSandboxesCommand
 
 DEFAULT_TTL_DAYS = 14
 
@@ -28,34 +26,24 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         days = options['days']
         dry_run = options['dry_run']
-        cutoff = timezone.now() - timedelta(days=days)
 
-        expired_users = HubUser.objects.filter(
-            owner_type=HubUser.OWNER_PUBLIC,
-            last_active_at__lt=cutoff,
+        result = CleanupExpiredGuestSandboxesCommand().execute(
+            ttl_days=days,
+            dry_run=dry_run,
+            id_correlation=f'cli_{uuid.uuid4().hex[:12]}',
         )
-        expired_user_ids = list(expired_users.values_list('id', flat=True))
-        if not expired_user_ids:
+        if result['deleted_users'] == 0:
             self.stdout.write('No expired Guest Sandbox sessions found.')
             return
 
-        expired_thread_ids = [
-            str(tid)
-            for tid in Thread.objects.filter(owner_id__in=expired_user_ids).values_list('thread_id', flat=True)
-        ]
-
         if dry_run:
             self.stdout.write(
-                f'[dry-run] Would delete {len(expired_user_ids)} guest user(s) and '
-                f'{len(expired_thread_ids)} thread(s).'
+                f'[dry-run] Would delete {result["deleted_users"]} guest user(s) and '
+                f'{result["deleted_threads"]} thread(s).'
             )
             return
 
-        with transaction.atomic():
-            purge_langgraph_checkpoints(expired_thread_ids)
-            deleted_count, _ = HubUser.objects.filter(id__in=expired_user_ids).delete()
-
         self.stdout.write(
-            f'Purged {len(expired_user_ids)} expired guest user(s), '
-            f'{len(expired_thread_ids)} thread(s) ({deleted_count} ORM row(s) total).'
+            f'Purged {result["deleted_users"]} expired guest user(s), '
+            f'{result["deleted_threads"]} thread(s) ({result["cascade_rows"]} ORM row(s) total).'
         )

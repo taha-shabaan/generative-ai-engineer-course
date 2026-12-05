@@ -7,5 +7,16 @@ psycopg[binary]
 django
 djangorestframework
 django-cors-headers
+gunicorn
 uvicorn
+uvicorn-worker
 python-dotenv
+pydantic-settings
+whitenoise
+structlog
+sentry-sdk
+redis
+celery
+boto3
+cryptography
+ruff

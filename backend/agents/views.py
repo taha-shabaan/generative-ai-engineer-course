@@ -1,16 +1,45 @@
 import json
-import os
-import time
 import uuid
 
-from django.db import transaction
-from django.db.models import Q
+from django.conf import settings
 from django.http import StreamingHttpResponse
 from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from ai_engine.workspace import (
+    append_google_sheet_row,
+    read_google_sheet,
+    write_google_sheet_rows,
+)
 from agents import multimodal
+from agents.budget import (
+    build_budget_snapshot,
+)
+from agents.commands import (
+    CreateThreadCommand,
+    DeleteThreadCommand,
+    ImmutableAgentBindingError,
+    InvalidAgentError,
+    InvalidTitleError,
+    ThreadNotFoundError,
+    UpdateThreadCommand,
+)
+from agents.models import HubUser, Run, Thread, Turn
+from agents.observability import (
+    check_postgres_health,
+    check_redis_health,
+)
+from agents.view_services import (
+    enqueue_bulk_email_report,
+    enqueue_rag_ingest,
+    get_sheets_workspace_payload,
+    sanitize_sheet_rows,
+    save_sheets_workspace_payload,
+    serialize_run,
+    transcribe_and_store_voice,
+)
 
 from agents.identity import (
     GuestQuotaExceededError,
@@ -27,15 +56,17 @@ from agents.identity import (
 )
 from agents.llm_factory import stream_chat_completion
 from agents.model_catalog import get_models_catalog
-from agents.turn_runner import TurnRunner, TurnValidationError
-from agents.vector_store import extract_document_chunks, get_vector_store
-from agents.models import (
-    HubUser,
-    Thread,
-    Turn,
-    WorkspaceSheet,
-    purge_langgraph_checkpoints,
+from agents.queries.thread_summary import fetch_turns_for_threads, query_thread_summaries
+from agents.turn_runner import TurnRunner, TurnValidationError, serialize_turn
+from agents.workspace_oauth import (
+    WorkspaceOAuthError,
+    build_workspace_connect_url,
+    exchange_workspace_code,
+    get_workspace_status,
+    resolve_workspace_access_token,
+    revoke_workspace_tokens,
 )
+from ai_engine.workspace import default_workspace_http_request as workspace_http_request
 
 _DEFAULT_SANDBOX_SHEET_ROWS = [
     {
@@ -90,6 +121,7 @@ def _error_response(
     signed_cookie: str | None,
     error_class: str = 'permanent',
     suggested_fallback_model_id: str | None = None,
+    extra: dict | None = None,
 ) -> Response:
     payload: dict = {
         'code': code,
@@ -99,6 +131,8 @@ def _error_response(
     }
     if suggested_fallback_model_id:
         payload['suggested_fallback_model_id'] = suggested_fallback_model_id
+    if extra:
+        payload.update(extra)
     return _json_response(
         payload,
         status=status,
@@ -108,23 +142,8 @@ def _error_response(
 
 
 def _serialize_turn(turn: Turn) -> dict:
-    payload = {
-        'id': str(turn.id),
-        'role': turn.role,
-        'content': turn.content,
-        'created_at': turn.created_at.isoformat(),
-    }
-    if turn.model_profile_id:
-        payload['model_id'] = turn.model_profile_id
-    if turn.model_name:
-        payload['model_name'] = turn.model_name
-    if turn.model_tier:
-        payload['model_tier'] = turn.model_tier
-    if turn.latency_ms is not None:
-        payload['latency_ms'] = turn.latency_ms
-    if turn.artifacts:
-        payload['artifacts'] = turn.artifacts
-    return payload
+    payload = serialize_turn(turn)
+    return {k: v for k, v in payload.items() if v is not None and (k != 'artifacts' or v)}
 
 
 def _serialize_thread(thread: Thread, include_turns: bool = True) -> dict:
@@ -144,6 +163,28 @@ def _serialize_thread(thread: Thread, include_turns: bool = True) -> dict:
     }
     if include_turns:
         payload['turns'] = [_serialize_turn(turn) for turn in thread.turns.all()]
+    return payload
+
+
+def _serialize_thread_summary(summary, turns: list[dict] | None = None) -> dict:
+    owner = summary.owner
+    is_public = owner.owner_type == HubUser.OWNER_PUBLIC
+    owner_id = owner.visitor_id if is_public and owner.visitor_id else str(owner.id)
+    payload = {
+        'id': str(summary.thread_id),
+        'title': summary.title,
+        'is_title_custom': summary.is_title_custom,
+        'agent_id': summary.agent_id,
+        'owner_type': owner.owner_type,
+        'owner_id': owner_id,
+        'is_pinned': summary.is_pinned,
+        'turn_count': summary.turn_count,
+        'last_message_preview': summary.last_message_preview,
+        'created_at': summary.created_at.isoformat(),
+        'updated_at': summary.updated_at.isoformat(),
+    }
+    if turns is not None:
+        payload['turns'] = turns
     return payload
 
 
@@ -209,7 +250,11 @@ class AuthOAuthView(APIView):
                 token = auth_header[7:].strip()
 
         try:
-            oauth_user, merged_count = authenticate_and_merge_oauth(request, token)
+            oauth_user, merged_count = authenticate_and_merge_oauth(
+                request,
+                token,
+                id_correlation=correlation_id,
+            )
         except OAuthVerificationError as exc:
             response = Response(
                 {
@@ -247,8 +292,8 @@ class AuthLogoutView(APIView):
         return response
 
 
-class ThreadListCreateView(APIView):
-    """List caller-scoped threads (with ?q= ILIKE search) or create a new Thread."""
+class WorkspaceOAuthStatusView(APIView):
+    """Return Google Workspace OAuth connection status (or Guest Sandbox fallback state)."""
 
     authentication_classes = []
     permission_classes = []
@@ -256,19 +301,154 @@ class ThreadListCreateView(APIView):
     def get(self, request):
         correlation_id = _correlation_id_from(request)
         hub_user, signed_cookie = resolve_or_create_visitor(request)
-        queryset = Thread.objects.filter(owner=hub_user).select_related('owner').prefetch_related('turns')
+        return _json_response(
+            get_workspace_status(hub_user),
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
 
+
+class WorkspaceOAuthConnectView(APIView):
+    """Initiate Google Workspace OAuth linking for a signed-in Google user."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        if hub_user.owner_type != HubUser.OWNER_OAUTH:
+            return _error_response(
+                code='UNAUTHENTICATED',
+                message='Sign in with Google before connecting Google Workspace.',
+                status=401,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        data = request.data if isinstance(request.data, dict) else {}
+        redirect_uri = str(data.get('redirect_uri') or '').strip() or None
+        try:
+            payload = build_workspace_connect_url(hub_user, redirect_uri=redirect_uri)
+        except WorkspaceOAuthError as exc:
+            return _error_response(
+                code='WORKSPACE_OAUTH_CONFIG_ERROR',
+                message=str(exc),
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+        return _json_response(payload, status=200, correlation_id=correlation_id)
+
+
+class WorkspaceOAuthCallbackView(APIView):
+    """Complete Google Workspace OAuth linking by exchanging code and storing encrypted tokens."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        if hub_user.owner_type != HubUser.OWNER_OAUTH:
+            return _error_response(
+                code='UNAUTHENTICATED',
+                message='Sign in with Google before connecting Google Workspace.',
+                status=401,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        data = request.data if isinstance(request.data, dict) else {}
+        code = str(data.get('code') or '')
+        state = str(data.get('state') or '')
+        redirect_uri = str(data.get('redirect_uri') or '').strip() or None
+        try:
+            exchange_workspace_code(
+                hub_user,
+                code=code,
+                state=state,
+                redirect_uri=redirect_uri,
+            )
+        except WorkspaceOAuthError as exc:
+            return _error_response(
+                code='WORKSPACE_OAUTH_ERROR',
+                message=str(exc),
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        return _json_response(
+            get_workspace_status(hub_user),
+            status=200,
+            correlation_id=correlation_id,
+        )
+
+
+class WorkspaceOAuthDisconnectView(APIView):
+    """Revoke and delete stored Google Workspace OAuth credentials for the signed-in user."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        if hub_user.owner_type != HubUser.OWNER_OAUTH:
+            return _error_response(
+                code='UNAUTHENTICATED',
+                message='Sign in with Google before disconnecting Google Workspace.',
+                status=401,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        revoke_workspace_tokens(hub_user)
+        return _json_response(
+            get_workspace_status(hub_user),
+            status=200,
+            correlation_id=correlation_id,
+        )
+
+
+class ThreadListCreateView(APIView):
+    """List caller-scoped ThreadSummaries (hybrid search) or create a new Thread."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def get(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
         agent_id = request.query_params.get('agent_id', '').strip()
-        if agent_id:
-            queryset = queryset.filter(agent_id=agent_id)
-
         query = request.query_params.get('q', '').strip()
-        if query:
-            queryset = queryset.filter(
-                Q(title__icontains=query) | Q(turns__content__icontains=query)
-            ).distinct()
+        include_turns = request.query_params.get('include_turns', '').strip().lower() in ('true', '1')
 
-        threads = [_serialize_thread(thread) for thread in queryset.order_by('-is_pinned', '-updated_at')]
+        summaries = list(
+            query_thread_summaries(
+                owner=hub_user,
+                agent_id=agent_id,
+                query=query,
+            )
+        )
+
+        turns_by_thread: dict = {}
+        if include_turns and summaries:
+            raw_turns = fetch_turns_for_threads([s.thread_id for s in summaries])
+            turns_by_thread = {
+                tid: [_serialize_turn(turn) for turn in turns]
+                for tid, turns in raw_turns.items()
+            }
+
+        threads = [
+            _serialize_thread_summary(
+                summary,
+                turns=turns_by_thread.get(summary.thread_id, []) if include_turns else None,
+            )
+            for summary in summaries
+        ]
         return _json_response(
             {'threads': threads},
             status=200,
@@ -293,25 +473,23 @@ class ThreadListCreateView(APIView):
 
         data = request.data if isinstance(request.data, dict) else {}
         agent_id = data.get('agent_id', Thread.AGENT_GENERAL)
-        if agent_id not in VALID_AGENT_IDS:
+        raw_title = data.get('title')
+
+        try:
+            thread = CreateThreadCommand().execute(
+                owner=hub_user,
+                agent_id=agent_id,
+                title=raw_title,
+                id_correlation=correlation_id,
+            )
+        except InvalidAgentError as exc:
             return _error_response(
                 code='INVALID_AGENT_ID',
-                message=f'Unsupported agent_id: {agent_id}',
+                message=str(exc),
                 status=400,
                 correlation_id=correlation_id,
                 signed_cookie=signed_cookie,
             )
-
-        raw_title = data.get('title')
-        title = str(raw_title).strip() if raw_title is not None and str(raw_title).strip() else 'New chat'
-        is_title_custom = bool(raw_title is not None and str(raw_title).strip() and title != 'New chat')
-
-        thread = Thread.objects.create(
-            owner=hub_user,
-            agent_id=agent_id,
-            title=title[:255],
-            is_title_custom=is_title_custom,
-        )
         return _json_response(
             _serialize_thread(thread),
             status=201,
@@ -357,8 +535,23 @@ class ThreadDetailView(APIView):
     def patch(self, request, thread_id):
         correlation_id = _correlation_id_from(request)
         hub_user, signed_cookie = resolve_or_create_visitor(request)
-        thread = self._get_owned_thread(hub_user, thread_id)
-        if thread is None:
+        data = request.data if isinstance(request.data, dict) else {}
+
+        command_kwargs: dict = {
+            'owner': hub_user,
+            'thread_id': thread_id,
+            'id_correlation': correlation_id,
+        }
+        if 'agent_id' in data:
+            command_kwargs['agent_id'] = data['agent_id']
+        if 'title' in data:
+            command_kwargs['title'] = data['title']
+        if 'is_pinned' in data:
+            command_kwargs['is_pinned'] = data['is_pinned']
+
+        try:
+            thread = UpdateThreadCommand().execute(**command_kwargs)
+        except ThreadNotFoundError:
             return _error_response(
                 code='THREAD_NOT_FOUND',
                 message='Thread not found.',
@@ -366,37 +559,23 @@ class ThreadDetailView(APIView):
                 correlation_id=correlation_id,
                 signed_cookie=signed_cookie,
             )
-
-        data = request.data if isinstance(request.data, dict) else {}
-        if 'agent_id' in data and data['agent_id'] != thread.agent_id:
+        except ImmutableAgentBindingError as exc:
             return _error_response(
                 code='IMMUTABLE_AGENT_BINDING',
-                message='A Thread cannot change its Specialized Agent after creation.',
+                message=str(exc),
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+        except InvalidTitleError as exc:
+            return _error_response(
+                code='INVALID_TITLE',
+                message=str(exc),
                 status=400,
                 correlation_id=correlation_id,
                 signed_cookie=signed_cookie,
             )
 
-        update_fields = ['updated_at']
-        if 'title' in data:
-            new_title = str(data['title']).strip()
-            if not new_title:
-                return _error_response(
-                    code='INVALID_TITLE',
-                    message='Thread title cannot be empty.',
-                    status=400,
-                    correlation_id=correlation_id,
-                    signed_cookie=signed_cookie,
-                )
-            thread.title = new_title[:255]
-            thread.is_title_custom = True
-            update_fields.extend(['title', 'is_title_custom'])
-
-        if 'is_pinned' in data:
-            thread.is_pinned = bool(data['is_pinned'])
-            update_fields.append('is_pinned')
-
-        thread.save(update_fields=update_fields)
         return _json_response(
             _serialize_thread(thread),
             status=200,
@@ -407,8 +586,13 @@ class ThreadDetailView(APIView):
     def delete(self, request, thread_id):
         correlation_id = _correlation_id_from(request)
         hub_user, signed_cookie = resolve_or_create_visitor(request)
-        thread = self._get_owned_thread(hub_user, thread_id)
-        if thread is None:
+        try:
+            DeleteThreadCommand().execute(
+                owner=hub_user,
+                thread_id=thread_id,
+                id_correlation=correlation_id,
+            )
+        except ThreadNotFoundError:
             return _error_response(
                 code='THREAD_NOT_FOUND',
                 message='Thread not found.',
@@ -416,11 +600,6 @@ class ThreadDetailView(APIView):
                 correlation_id=correlation_id,
                 signed_cookie=signed_cookie,
             )
-
-        tid = str(thread.thread_id)
-        with transaction.atomic():
-            thread.delete()
-            purge_langgraph_checkpoints([tid])
 
         return _json_response(
             status=204,
@@ -464,6 +643,7 @@ class ChatView(APIView):
                 signed_cookie=signed_cookie,
             )
 
+        workspace_access_token = resolve_workspace_access_token(hub_user)
         runner = TurnRunner(
             catalog_provider=get_models_catalog,
             completion_streamer=stream_chat_completion,
@@ -472,6 +652,8 @@ class ChatView(APIView):
             prepared = runner.prepare_turn(
                 hub_user=hub_user,
                 payload={**data, 'agent_id': agent_id, 'message': message},
+                correlation_id=correlation_id,
+                workspace_access_token=workspace_access_token,
             )
         except TurnValidationError as exc:
             return _error_response(
@@ -482,6 +664,7 @@ class ChatView(APIView):
                 signed_cookie=signed_cookie,
                 error_class=exc.error_class,
                 suggested_fallback_model_id=exc.suggested_fallback_model_id,
+                extra=exc.extra,
             )
 
         def event_stream():
@@ -508,7 +691,7 @@ class UploadView(APIView):
 
     def post(self, request):
         correlation_id = _correlation_id_from(request)
-        _, signed_cookie = resolve_or_create_visitor(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
 
         uploaded = request.FILES.get('file')
         if uploaded is None:
@@ -540,10 +723,11 @@ class UploadView(APIView):
                 signed_cookie=signed_cookie,
             )
 
-        dto = multimodal.store_uploaded_image(
+        dto = multimodal.store_uploaded_attachment(
             filename=uploaded.name or 'upload.png',
             mime_type=mime_type,
             raw_bytes=raw_bytes,
+            owner=hub_user,
         )
         response = Response(dto, status=201)
         response['X-Correlation-ID'] = correlation_id
@@ -561,7 +745,7 @@ class VoiceTranscribeView(APIView):
 
     def post(self, request):
         correlation_id = _correlation_id_from(request)
-        _, signed_cookie = resolve_or_create_visitor(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
 
         audio_file = request.FILES.get('audio')
         if audio_file is None:
@@ -584,93 +768,43 @@ class VoiceTranscribeView(APIView):
             )
 
         mime_type = (audio_file.content_type or 'audio/webm').split(';')[0].strip().lower()
-        try:
-            result = multimodal.transcribe_audio(
-                audio_bytes=raw_bytes,
-                filename=audio_file.name or 'voice-input.webm',
-                mime_type=mime_type,
-            )
-        except multimodal.SttUnavailableError as exc:
+        audio_filename = audio_file.name or 'voice-input.webm'
+        enriched_result, error_payload = transcribe_and_store_voice(
+            hub_user=hub_user,
+            raw_bytes=raw_bytes,
+            filename=audio_filename,
+            mime_type=mime_type,
+        )
+        if error_payload is not None:
             return _error_response(
-                code='STT_UNAVAILABLE',
-                message=str(exc),
-                status=503,
+                **error_payload,
                 correlation_id=correlation_id,
                 signed_cookie=signed_cookie,
-                error_class='degraded',
-            )
-        except Exception as exc:
-            return _error_response(
-                code='STT_PROVIDER_ERROR',
-                message=str(exc) or 'Speech-to-text transcription failed.',
-                status=502,
-                correlation_id=correlation_id,
-                signed_cookie=signed_cookie,
-                error_class='transient',
             )
 
-        response = Response(result, status=200)
+        response = Response(enriched_result, status=200)
         response['X-Correlation-ID'] = correlation_id
         attach_visitor_cookie(response, signed_cookie)
         return response
 
 
-def _sanitize_sheet_rows(raw_rows: object) -> list[dict] | None:
-    if not isinstance(raw_rows, list):
-        return None
-    cleaned: list[dict] = []
-    for idx, item in enumerate(raw_rows, start=1):
-        if not isinstance(item, dict):
-            return None
-        row_id = item.get('id', idx)
-        if not isinstance(row_id, int):
-            row_id = idx
-        status = item.get('status', 'Active')
-        if status not in ('Active', 'Review'):
-            status = 'Active'
-        cleaned.append(
-            {
-                'id': row_id,
-                'service': str(item.get('service', '')).strip(),
-                'category': str(item.get('category', 'General')).strip() or 'General',
-                'monthly': str(item.get('monthly', '$0')).strip() or '$0',
-                'status': status,
-            }
-        )
-    return cleaned
-
-
 class SheetsWorkspaceView(APIView):
-    """Read or update per-user editable Sheet rows (OAuth Drive or Demo Sandbox)."""
+    """Read or update per-user editable Sheet rows (OAuth Google Sheets or Demo Sandbox)."""
 
     authentication_classes = []
     permission_classes = []
 
-    def _serialize(self, sheet: WorkspaceSheet, hub_user: HubUser) -> dict:
-        mode = 'oauth' if hub_user.owner_type == HubUser.OWNER_OAUTH else 'sandbox'
-        return {
-            'sheet_name': sheet.sheet_name,
-            'mode': mode,
-            'rows': sheet.rows,
-            'updated_at': sheet.updated_at.isoformat(),
-        }
-
     def get(self, request):
         correlation_id = _correlation_id_from(request)
         hub_user, signed_cookie = resolve_or_create_visitor(request)
-        sheet, created = WorkspaceSheet.objects.get_or_create(
-            owner=hub_user,
-            defaults={
-                'sheet_name': 'Q4_AI_Hub_Tracker',
-                'rows': list(_DEFAULT_SANDBOX_SHEET_ROWS),
-            },
+        requested_id = str(request.query_params.get('spreadsheet_id') or '').strip() or None
+        payload = get_sheets_workspace_payload(
+            hub_user,
+            spreadsheet_id=requested_id,
+            http_requester=workspace_http_request,
         )
-        if not created and not sheet.rows:
-            sheet.rows = list(_DEFAULT_SANDBOX_SHEET_ROWS)
-            sheet.save(update_fields=['rows', 'updated_at'])
-
         return _json_response(
-            self._serialize(sheet, hub_user),
+            payload,
             status=200,
             correlation_id=correlation_id,
             signed_cookie=signed_cookie,
@@ -680,7 +814,7 @@ class SheetsWorkspaceView(APIView):
         correlation_id = _correlation_id_from(request)
         hub_user, signed_cookie = resolve_or_create_visitor(request)
         data = request.data if isinstance(request.data, dict) else {}
-        cleaned_rows = _sanitize_sheet_rows(data.get('rows'))
+        cleaned_rows = sanitize_sheet_rows(data.get('rows'))
         if cleaned_rows is None:
             return _error_response(
                 code='INVALID_SHEET_ROWS',
@@ -691,13 +825,201 @@ class SheetsWorkspaceView(APIView):
             )
 
         sheet_name = str(data.get('sheet_name') or 'Q4_AI_Hub_Tracker').strip()[:150] or 'Q4_AI_Hub_Tracker'
-        sheet, _ = WorkspaceSheet.objects.update_or_create(
-            owner=hub_user,
-            defaults={
-                'sheet_name': sheet_name,
-                'rows': cleaned_rows,
-            },
+        spreadsheet_id = str(data.get('spreadsheet_id') or '').strip() or None
+        payload = save_sheets_workspace_payload(
+            hub_user,
+            cleaned_rows=cleaned_rows,
+            sheet_name=sheet_name,
+            spreadsheet_id=spreadsheet_id,
+            http_requester=workspace_http_request,
         )
+        return _json_response(
+            payload,
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        raw_row = data.get('row') if isinstance(data.get('row'), dict) else data
+        cleaned_list = sanitize_sheet_rows([raw_row]) if isinstance(raw_row, dict) else None
+        if not cleaned_list:
+            return _error_response(
+                code='INVALID_SHEET_ROW',
+                message='row must be a valid sheet row object.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+        new_row = cleaned_list[0]
+        sheet = self._get_or_init_sandbox_sheet(hub_user)
+        token = resolve_workspace_access_token(hub_user)
+        requested_id = str(data.get('spreadsheet_id') or '').strip() or None
+        if token:
+            try:
+                live = read_google_sheet(
+                    token,
+                    spreadsheet_id=requested_id,
+                    http_requester=workspace_http_request,
+                )
+                target_id = live.get('spreadsheet_id')
+                if target_id:
+                    headers = list(live['rows'][0].keys()) if live['rows'] else list(new_row.keys())
+                    append_google_sheet_row(
+                        token,
+                        target_id,
+                        new_row,
+                        headers=headers,
+                        http_requester=workspace_http_request,
+                    )
+                    updated_live = read_google_sheet(
+                        token,
+                        spreadsheet_id=target_id,
+                        http_requester=workspace_http_request,
+                    )
+                    return _json_response(
+                        self._serialize(
+                            sheet,
+                            hub_user,
+                            sheet_name=live['sheet_name'],
+                            rows=updated_live['rows'],
+                            spreadsheet_id=target_id,
+                        ),
+                        status=201,
+                        correlation_id=correlation_id,
+                        signed_cookie=signed_cookie,
+                    )
+            except Exception:
+                pass
+
+        sheet.rows = [*list(sheet.rows or []), new_row]
+        sheet.save(update_fields=['rows', 'updated_at'])
+        return _json_response(
+            self._serialize(sheet, hub_user),
+            status=201,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+    def patch(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        row_id = data.get('row_id')
+        updates = data.get('updates') if isinstance(data.get('updates'), dict) else None
+        if row_id is None or not updates:
+            return _error_response(
+                code='INVALID_PATCH_PAYLOAD',
+                message='row_id and updates object are required.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        sheet = self._get_or_init_sandbox_sheet(hub_user)
+        token = resolve_workspace_access_token(hub_user)
+        requested_id = str(data.get('spreadsheet_id') or '').strip() or None
+        if token:
+            try:
+                live = read_google_sheet(
+                    token,
+                    spreadsheet_id=requested_id,
+                    http_requester=workspace_http_request,
+                )
+                target_id = live.get('spreadsheet_id')
+                if target_id:
+                    updated_rows = [
+                        {**r, **updates} if str(r.get('id')) == str(row_id) else r
+                        for r in live['rows']
+                    ]
+                    write_google_sheet_rows(
+                        token,
+                        target_id,
+                        updated_rows,
+                        http_requester=workspace_http_request,
+                    )
+                    return _json_response(
+                        self._serialize(
+                            sheet,
+                            hub_user,
+                            sheet_name=live['sheet_name'],
+                            rows=updated_rows,
+                            spreadsheet_id=target_id,
+                        ),
+                        status=200,
+                        correlation_id=correlation_id,
+                        signed_cookie=signed_cookie,
+                    )
+            except Exception:
+                pass
+
+        sheet.rows = [
+            {**r, **updates} if str(r.get('id')) == str(row_id) else r
+            for r in (sheet.rows or [])
+        ]
+        sheet.save(update_fields=['rows', 'updated_at'])
+        return _json_response(
+            self._serialize(sheet, hub_user),
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+    def delete(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        row_id = request.query_params.get('row_id') or data.get('row_id')
+        if row_id is None:
+            return _error_response(
+                code='MISSING_ROW_ID',
+                message='row_id is required to delete a sheet row.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        sheet = self._get_or_init_sandbox_sheet(hub_user)
+        token = resolve_workspace_access_token(hub_user)
+        requested_id = str(
+            request.query_params.get('spreadsheet_id') or data.get('spreadsheet_id') or ''
+        ).strip() or None
+        if token:
+            try:
+                live = read_google_sheet(
+                    token,
+                    spreadsheet_id=requested_id,
+                    http_requester=workspace_http_request,
+                )
+                target_id = live.get('spreadsheet_id')
+                if target_id:
+                    remaining_rows = [r for r in live['rows'] if str(r.get('id')) != str(row_id)]
+                    write_google_sheet_rows(
+                        token,
+                        target_id,
+                        remaining_rows,
+                        http_requester=workspace_http_request,
+                    )
+                    return _json_response(
+                        self._serialize(
+                            sheet,
+                            hub_user,
+                            sheet_name=live['sheet_name'],
+                            rows=remaining_rows,
+                            spreadsheet_id=target_id,
+                        ),
+                        status=200,
+                        correlation_id=correlation_id,
+                        signed_cookie=signed_cookie,
+                    )
+            except Exception:
+                pass
+
+        sheet.rows = [r for r in (sheet.rows or []) if str(r.get('id')) != str(row_id)]
+        sheet.save(update_fields=['rows', 'updated_at'])
         return _json_response(
             self._serialize(sheet, hub_user),
             status=200,
@@ -743,28 +1065,134 @@ class RagUploadView(APIView):
                 signed_cookie=signed_cookie,
             )
 
-        pages, text_chunks = extract_document_chunks(uploaded_file)
-        size_label = _format_file_size(int(getattr(uploaded_file, 'size', 0) or 0))
+        raw_pdf_bytes = uploaded_file.read()
+        size_label = _format_file_size(int(getattr(uploaded_file, 'size', 0) or len(raw_pdf_bytes)))
         requested_store = str(request.data.get('vector_store') or '').strip() or None
-        store = get_vector_store(provider=requested_store)
-        doc = store.index_document(
-            owner=hub_user,
-            name=filename[:255],
-            pages=pages,
+        accepted_payload = enqueue_rag_ingest(
+            hub_user=hub_user,
+            correlation_id=correlation_id,
+            filename=filename,
+            raw_pdf_bytes=raw_pdf_bytes,
             size_label=size_label,
-            chunks=text_chunks,
+            requested_store=requested_store,
         )
-
         return _json_response(
-            {
-                'id': str(doc.id),
-                'name': doc.name,
-                'pages': doc.pages,
-                'chunks': doc.chunks,
-                'size': doc.size,
-                'status': doc.status,
-            },
-            status=201,
+            accepted_payload,
+            status=202,
             correlation_id=correlation_id,
             signed_cookie=signed_cookie,
+        )
+
+
+class BulkEmailReportView(APIView):
+    """Enqueue an asynchronous bulk Email Report job and return 202 Accepted with run_id."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        data = request.data if isinstance(request.data, dict) else {}
+
+        raw_recipients = data.get('recipients')
+        recipients = (
+            [str(item).strip() for item in raw_recipients if str(item).strip()]
+            if isinstance(raw_recipients, list)
+            else []
+        )
+        subject = str(data.get('subject') or '').strip()
+        body = str(data.get('body') or '').strip()
+
+        if not recipients or not subject or not body:
+            return _error_response(
+                code='INVALID_BULK_EMAIL_REQUEST',
+                message='recipients (non-empty list), subject, and body are required.',
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+
+        accepted_payload = enqueue_bulk_email_report(
+            hub_user=hub_user,
+            correlation_id=correlation_id,
+            recipients=recipients,
+            subject=subject,
+            body=body,
+        )
+        return _json_response(
+            accepted_payload,
+            status=202,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+
+class RunDetailView(APIView):
+    """Retrieve durable Run status, progress metadata, classified errors, and result pointers."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def get(self, request, run_id):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        run = Run.objects.filter(run_id=run_id, owner=hub_user).first()
+        if run is None:
+            return _error_response(
+                code='RUN_NOT_FOUND',
+                message='Run not found.',
+                status=404,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+        return _json_response(
+            serialize_run(run),
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+
+class BudgetView(APIView):
+    """Return canonical USD Budget Cap spend/limits alongside USD, EGP, and configured currencies."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def get(self, request):
+        correlation_id = _correlation_id_from(request)
+        hub_user, signed_cookie = resolve_or_create_visitor(request)
+        snapshot = build_budget_snapshot(user_id=str(hub_user.id))
+        return _json_response(
+            snapshot,
+            status=200,
+            correlation_id=correlation_id,
+            signed_cookie=signed_cookie,
+        )
+
+
+class HealthView(APIView):
+    """Readiness probe checking live Postgres and Redis connectivity."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = []
+
+    def get(self, request):
+        correlation_id = _correlation_id_from(request)
+        pg_check = check_postgres_health()
+        redis_check = check_redis_health(str(getattr(settings, 'REDIS_URL', '') or ''))
+        all_ok = pg_check['status'] == 'ok' and redis_check['status'] == 'ok'
+        return _json_response(
+            {
+                'status': 'ok' if all_ok else 'unhealthy',
+                'id_correlation': correlation_id,
+                'checks': {
+                    'postgres': pg_check,
+                    'redis': redis_check,
+                },
+            },
+            status=200 if all_ok else 503,
+            correlation_id=correlation_id,
         )
