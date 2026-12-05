@@ -384,3 +384,120 @@ class DailyCostRollup(models.Model):
         return f'{self.date}:{scope}=${self.total_cost_usd}'
 
 
+class OutboxEvent(models.Model):
+    """PostgreSQL Transactional Outbox row for reliable at-least-once Domain Event dispatch."""
+
+    STATUS_PENDING = 'pending'
+    STATUS_PUBLISHING = 'publishing'
+    STATUS_DISPATCHED = 'dispatched'
+    STATUS_CHOICES = [
+        (STATUS_PENDING, 'Pending'),
+        (STATUS_PUBLISHING, 'Publishing'),
+        (STATUS_DISPATCHED, 'Dispatched'),
+    ]
+
+    event_id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event_type = models.CharField(max_length=128, db_index=True)
+    schema_version = models.CharField(max_length=16, default='1.0.0')
+    aggregate_type = models.CharField(max_length=64)
+    aggregate_id = models.CharField(max_length=128, db_index=True)
+    id_correlation = models.CharField(max_length=128, db_index=True)
+    payload = models.JSONField(default=dict, blank=True)
+    occurred_at = models.DateTimeField(default=timezone.now, db_index=True)
+    status = models.CharField(
+        max_length=16,
+        choices=STATUS_CHOICES,
+        default=STATUS_PENDING,
+        db_index=True,
+    )
+    locked_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    dispatched_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'outbox_events'
+        ordering = ['created_at']
+        indexes = [
+            models.Index(fields=['status', 'locked_at', 'created_at']),
+            models.Index(fields=['status', 'dispatched_at']),
+        ]
+
+    def __str__(self) -> str:
+        return f'{self.event_type}:{self.event_id} ({self.status})'
+
+
+class ProcessedEvent(models.Model):
+    """Transaction-scoped consumer idempotency ledger keyed by (event_id, consumer_name)."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event_id = models.UUIDField(db_index=True)
+    consumer_name = models.CharField(max_length=128, db_index=True)
+    processed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'processed_events'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['event_id', 'consumer_name'],
+                name='uniq_processed_event_consumer',
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f'{self.consumer_name}:{self.event_id}'
+
+
+class DeadLetterEvent(models.Model):
+    """Dead-letter store for failed Domain Event consumers awaiting operator replay."""
+
+    STATUS_OPEN = 'open'
+    STATUS_REPLAYED = 'replayed'
+    STATUS_CHOICES = [
+        (STATUS_OPEN, 'Open'),
+        (STATUS_REPLAYED, 'Replayed'),
+    ]
+
+    ERROR_TRANSIENT = 'transient'
+    ERROR_PERMANENT = 'permanent'
+    ERROR_CLASS_CHOICES = [
+        (ERROR_TRANSIENT, 'Transient'),
+        (ERROR_PERMANENT, 'Permanent'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event_id = models.UUIDField(db_index=True)
+    consumer_name = models.CharField(max_length=128, db_index=True)
+    event_type = models.CharField(max_length=128, db_index=True)
+    id_correlation = models.CharField(max_length=128, db_index=True)
+    error_class = models.CharField(
+        max_length=16,
+        choices=ERROR_CLASS_CHOICES,
+        default=ERROR_PERMANENT,
+    )
+    error_code = models.CharField(max_length=64, blank=True, default='')
+    error_message = models.TextField(blank=True, default='')
+    retry_count = models.PositiveIntegerField(default=0)
+    payload_snapshot = models.JSONField(default=dict, blank=True)
+    status = models.CharField(
+        max_length=16,
+        choices=STATUS_CHOICES,
+        default=STATUS_OPEN,
+        db_index=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    replayed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'dead_letter_events'
+        ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['event_id', 'consumer_name'],
+                name='uniq_dlq_event_consumer',
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f'{self.consumer_name}:{self.event_type}:{self.status}'
+
+
