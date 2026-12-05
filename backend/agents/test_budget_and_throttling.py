@@ -363,3 +363,96 @@ class CostRollupTaskTests(APITestCase):
         self.assertEqual(global_rollup.total_cost_usd, Decimal('0.125000'))
 
 
+class ImageBudgetGatingAndLiveUsageTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+        from agents.budget import reset_budget_store
+
+        reset_budget_store()
+        self.owner = HubUser.objects.create(
+            owner_type=HubUser.OWNER_PUBLIC,
+            visitor_id='vis_image_budget_1',
+        )
+        self.client.cookies[VISITOR_COOKIE_NAME] = sign_visitor_id(self.owner.visitor_id)
+
+    def tearDown(self):
+        cache.clear()
+        from agents.budget import reset_budget_store
+
+        reset_budget_store()
+
+    @override_settings(
+        BUDGET_USER_DAILY_USD=0.05,
+        BUDGET_USER_MONTHLY_USD=1.00,
+        BUDGET_GLOBAL_DAILY_USD=10.00,
+        BUDGET_GLOBAL_MONTHLY_USD=100.00,
+        BUDGET_ESTIMATED_TURN_USD=0.01,
+    )
+    def test_image_agent_with_ollama_model_is_budget_gated_with_402_when_cap_exhausted(self):
+        from agents.budget import record_budget_spend
+
+        record_budget_spend(user_id=str(self.owner.id), amount_usd=Decimal('0.050000'))
+
+        with patch('agents.views.get_models_catalog', side_effect=_catalog_with_cloud_and_ollama), \
+             patch('agents.views.stream_chat_completion') as mock_stream:
+            blocked = self.client.post(
+                '/api/chat',
+                data={
+                    'agent_id': 'image',
+                    'model_id': 'ollama/qwen2.5:14b',
+                    'message': 'Draw a futuristic city',
+                    'toggles': {'web_search': False, 'rag': False, 'voice_auto_speak': False},
+                },
+                format='json',
+                HTTP_X_CORRELATION_ID='cor_img_budget_402',
+            )
+            mock_stream.assert_not_called()
+
+        self.assertEqual(blocked.status_code, 402)
+        body = blocked.json()
+        self.assertEqual(body['code'], 'BUDGET_CAP_EXCEEDED')
+        self.assertEqual(body['breached_scope'], 'user_daily')
+
+    @override_settings(
+        BUDGET_USER_DAILY_USD=5.00,
+        BUDGET_USER_MONTHLY_USD=50.00,
+        BUDGET_GLOBAL_DAILY_USD=100.00,
+        BUDGET_GLOBAL_MONTHLY_USD=1000.00,
+        BUDGET_ESTIMATED_TURN_USD=0.01,
+    )
+    def test_live_turn_records_usage_and_settles_budget_spend(self):
+        from agents.budget import build_budget_snapshot
+        from agents.turn_runner import TurnRunner
+
+        class StubLlm:
+            def stream(self, messages):
+                yield type('Chunk', (), {'content': 'Live cloud response text'})()
+
+        runner = TurnRunner(catalog_provider=_catalog_with_cloud_and_ollama)
+        prepared = runner.prepare_turn(
+            hub_user=self.owner,
+            payload={
+                'agent_id': 'general',
+                'model_id': 'gemini-2.5-flash',
+                'message': 'Summarize production hardening',
+            },
+            correlation_id='cor_live_usage_1',
+        )
+
+        with patch('agents.llm_factory.create_chat_model', return_value=StubLlm()):
+            events = list(runner.stream_turn(prepared, correlation_id='cor_live_usage_1'))
+
+        self.assertEqual(events[-1]['type'], 'turn.completed')
+        run = Run.objects.get(run_id=prepared.run_id)
+        self.assertGreater(run.input_tokens, 0)
+        self.assertGreater(run.output_tokens, 0)
+        self.assertEqual(run.total_tokens, run.input_tokens + run.output_tokens)
+        self.assertGreater(run.cost_usd, Decimal('0.000000'))
+
+        snapshot = build_budget_snapshot(user_id=str(self.owner.id))
+        self.assertEqual(
+            Decimal(str(snapshot['user_daily']['spent_usd'])),
+            run.cost_usd,
+        )
+
+

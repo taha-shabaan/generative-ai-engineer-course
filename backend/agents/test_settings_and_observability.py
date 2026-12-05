@@ -272,3 +272,52 @@ class HealthEndpointTests(APITestCase):
         self.assertEqual(data['checks']['postgres']['status'], 'error')
         self.assertEqual(data['checks']['redis']['status'], 'ok')
         self.assertNotIn('pgsecret', response.content.decode('utf-8'))
+
+
+class TaskTelemetryTests(APITestCase):
+    def test_celery_beat_tasks_bind_run_context_and_bulk_email_logs_structured_error_on_failure(self):
+        import io
+        import json
+        from agents.models import HubUser, Run
+        from agents.observability import configure_structlog
+        from agents.tasks import send_bulk_email_report_task, sync_fx_rates
+
+        buf = io.StringIO()
+        configure_structlog(stream=buf, log_level='INFO')
+
+        sync_fx_rates()
+        lines = [json.loads(line) for line in buf.getvalue().strip().splitlines() if line.strip()]
+        fx_logs = [entry for entry in lines if entry.get('event') == 'maintenance.fx_rates.synced']
+        self.assertEqual(len(fx_logs), 1)
+        self.assertTrue(fx_logs[0].get('run_id'))
+        self.assertTrue(fx_logs[0].get('id_correlation'))
+
+        owner = HubUser.objects.create(
+            owner_type=HubUser.OWNER_PUBLIC,
+            visitor_id='vis_task_err_1',
+        )
+        run = Run.objects.create(
+            id_correlation='cor_bulk_fail_1',
+            owner=owner,
+            agent_id='email',
+            run_kind=Run.KIND_BULK_EMAIL,
+            status=Run.STATUS_QUEUED,
+        )
+        buf.seek(0)
+        buf.truncate(0)
+
+        with patch('agents.tasks.resolve_workspace_access_token', side_effect=RuntimeError('oauth store offline')):
+            res = send_bulk_email_report_task(
+                run_id=str(run.run_id),
+                recipients=['user@example.com'],
+                subject='Report',
+                body='Body',
+            )
+        self.assertEqual(res['status'], 'failed')
+        err_lines = [json.loads(line) for line in buf.getvalue().strip().splitlines() if line.strip()]
+        err_logs = [entry for entry in err_lines if entry.get('event') == 'email.bulk.error']
+        self.assertEqual(len(err_logs), 1)
+        self.assertEqual(err_logs[0]['level'], 'error')
+        self.assertEqual(err_logs[0]['id_correlation'], 'cor_bulk_fail_1')
+        self.assertEqual(err_logs[0]['run_id'], str(run.run_id))
+        self.assertEqual(err_logs[0]['str_error_code'], 'BULK_EMAIL_ERROR')

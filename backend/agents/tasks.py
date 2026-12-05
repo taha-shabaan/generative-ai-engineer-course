@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import io
 import time
+import uuid
 from datetime import date, datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal
 from typing import Any
 
-import structlog
 from celery import shared_task
 from django.db import connection, transaction
 from django.db.models import Count, Sum
 from django.utils import timezone
 
-from agents import storage as media_storage
+from agents import observability, storage as media_storage
 from agents.budget import sync_daily_spend_counters, sync_fx_rates_to_cache
 from agents.models import (
     LANGGRAPH_CHECKPOINT_TABLES,
@@ -31,7 +31,7 @@ from agents.vector_store import extract_document_chunks, get_vector_store
 from agents.workspace_oauth import resolve_workspace_access_token
 from ai_engine.workspace import default_workspace_http_request, send_gmail_message
 
-_logger = structlog.get_logger('agents.tasks')
+_logger = observability.get_logger('agents.tasks')
 
 
 @shared_task(bind=True, name='agents.tasks.process_rag_document_task')
@@ -221,12 +221,31 @@ def send_bulk_email_report_task(
             run.error_class = Run.ERROR_TRANSIENT
             run.error_code = 'BULK_EMAIL_DELIVERY_FAILED'
             run.error_message = 'All bulk email deliveries failed.'
+            _logger.error(
+                'email.bulk.failed',
+                str_workflow_id='agents.email.bulk',
+                str_step_id='send_bulk_email_report_task',
+                str_status='failure',
+                str_error_class=Run.ERROR_TRANSIENT,
+                str_error_code='BULK_EMAIL_DELIVERY_FAILED',
+                str_error_message=run.error_message,
+                num_duration_ms=latency_ms,
+                failed_count=len(failed_recipients),
+            )
         else:
             run.status = Run.STATUS_SUCCEEDED
             if failed_recipients:
                 run.error_class = Run.ERROR_DEGRADED
                 run.error_code = 'PARTIAL_DELIVERY'
                 run.error_message = f'{len(failed_recipients)} recipient(s) failed delivery.'
+                _logger.warning(
+                    'email.bulk.partial_delivery',
+                    str_workflow_id='agents.email.bulk',
+                    str_step_id='send_bulk_email_report_task',
+                    str_status='degraded',
+                    sent_count=len(sent_recipients),
+                    failed_count=len(failed_recipients),
+                )
 
         run.latency_ms = latency_ms
         run.progress_metadata = {'stage': 'completed', 'percent': 100, 'processed': len(recipients), 'total': len(recipients)}
@@ -265,6 +284,16 @@ def send_bulk_email_report_task(
                 'updated_at',
             ]
         )
+        _logger.error(
+            'email.bulk.error',
+            str_workflow_id='agents.email.bulk',
+            str_step_id='send_bulk_email_report_task',
+            str_status='failure',
+            str_error_class=Run.ERROR_TRANSIENT,
+            str_error_code='BULK_EMAIL_ERROR',
+            str_error_message=run.error_message,
+            num_duration_ms=latency_ms,
+        )
         return {'status': 'failed', 'run_id': run_id, 'error': run.error_message}
     finally:
         clear_run_context()
@@ -273,186 +302,206 @@ def send_bulk_email_report_task(
 @shared_task(name='agents.tasks.prune_stale_langgraph_checkpoints')
 def prune_stale_langgraph_checkpoints(*, retention_days: int = 30) -> dict[str, int]:
     """Prune orphaned or stale LangGraph PostgresSaver checkpoints beyond retention_days."""
-    cutoff = timezone.now() - timedelta(days=max(1, int(retention_days)))
-    stale_thread_ids = list(
-        Thread.objects.filter(updated_at__lt=cutoff).values_list('thread_id', flat=True)
-    )
-    stale_str_ids = [str(tid) for tid in stale_thread_ids]
-    deleted_rows = 0
+    task_id = f'beat_{uuid.uuid4().hex[:12]}'
+    bind_run_context(run_id=task_id, id_correlation=f'cor_{task_id}')
+    try:
+        cutoff = timezone.now() - timedelta(days=max(1, int(retention_days)))
+        stale_thread_ids = list(
+            Thread.objects.filter(updated_at__lt=cutoff).values_list('thread_id', flat=True)
+        )
+        stale_str_ids = [str(tid) for tid in stale_thread_ids]
+        deleted_rows = 0
 
-    with connection.cursor() as cursor:
-        for table in LANGGRAPH_CHECKPOINT_TABLES:
-            cursor.execute('SELECT to_regclass(%s)', [table])
-            if cursor.fetchone()[0] is None:
-                continue
-            cursor.execute(
-                f'DELETE FROM {table} WHERE thread_id NOT IN (SELECT thread_id::text FROM threads)'
-            )
-            deleted_rows += max(0, int(cursor.rowcount or 0))
-            if stale_str_ids:
+        with connection.cursor() as cursor:
+            for table in LANGGRAPH_CHECKPOINT_TABLES:
+                cursor.execute('SELECT to_regclass(%s)', [table])
+                if cursor.fetchone()[0] is None:
+                    continue
                 cursor.execute(
-                    f'DELETE FROM {table} WHERE thread_id = ANY(%s)',
-                    [stale_str_ids],
+                    f'DELETE FROM {table} WHERE thread_id NOT IN (SELECT thread_id::text FROM threads)'
                 )
                 deleted_rows += max(0, int(cursor.rowcount or 0))
+                if stale_str_ids:
+                    cursor.execute(
+                        f'DELETE FROM {table} WHERE thread_id = ANY(%s)',
+                        [stale_str_ids],
+                    )
+                    deleted_rows += max(0, int(cursor.rowcount or 0))
 
-    _logger.info(
-        'maintenance.checkpoints.pruned',
-        stale_threads=len(stale_str_ids),
-        deleted_rows=deleted_rows,
-    )
-    return {'stale_threads': len(stale_str_ids), 'deleted_rows': deleted_rows}
+        _logger.info(
+            'maintenance.checkpoints.pruned',
+            stale_threads=len(stale_str_ids),
+            deleted_rows=deleted_rows,
+        )
+        return {'stale_threads': len(stale_str_ids), 'deleted_rows': deleted_rows}
+    finally:
+        clear_run_context()
 
 
 @shared_task(name='agents.tasks.cleanup_expired_guest_sandboxes')
 def cleanup_expired_guest_sandboxes(*, ttl_days: int = 14) -> dict[str, int]:
     """Delete expired Guest Sandbox visitors (inactive > ttl_days), their checkpoints, and S3 objects."""
-    cutoff = timezone.now() - timedelta(days=max(1, int(ttl_days)))
-    expired_users = list(
-        HubUser.objects.filter(owner_type=HubUser.OWNER_PUBLIC, last_active_at__lt=cutoff)
-    )
-    if not expired_users:
-        return {'deleted_users': 0, 'deleted_threads': 0, 'deleted_s3_objects': 0}
+    task_id = f'beat_{uuid.uuid4().hex[:12]}'
+    bind_run_context(run_id=task_id, id_correlation=f'cor_{task_id}')
+    try:
+        cutoff = timezone.now() - timedelta(days=max(1, int(ttl_days)))
+        expired_users = list(
+            HubUser.objects.filter(owner_type=HubUser.OWNER_PUBLIC, last_active_at__lt=cutoff)
+        )
+        if not expired_users:
+            return {'deleted_users': 0, 'deleted_threads': 0, 'deleted_s3_objects': 0}
 
-    user_ids = [u.id for u in expired_users]
-    threads = list(Thread.objects.filter(owner_id__in=user_ids).prefetch_related('turns'))
-    thread_ids = [str(t.thread_id) for t in threads]
+        user_ids = [u.id for u in expired_users]
+        threads = list(Thread.objects.filter(owner_id__in=user_ids).prefetch_related('turns'))
+        thread_ids = [str(t.thread_id) for t in threads]
 
-    s3_targets: list[str] = []
-    for att in Attachment.objects.filter(owner_id__in=user_ids):
-        if att.s3_uri or att.s3_key:
-            s3_targets.append(att.s3_uri or att.s3_key)
-    for doc in RagDocument.objects.filter(owner_id__in=user_ids):
-        if doc.s3_uri or doc.s3_key:
-            s3_targets.append(doc.s3_uri or doc.s3_key)
-    for thread in threads:
-        for turn in thread.turns.all():
-            for artifact in (turn.artifacts or []):
-                if isinstance(artifact, dict):
-                    key_or_uri = artifact.get('s3_uri') or artifact.get('s3_key')
-                    if key_or_uri:
-                        s3_targets.append(str(key_or_uri))
+        s3_targets: list[str] = []
+        for att in Attachment.objects.filter(owner_id__in=user_ids):
+            if att.s3_uri or att.s3_key:
+                s3_targets.append(att.s3_uri or att.s3_key)
+        for doc in RagDocument.objects.filter(owner_id__in=user_ids):
+            if doc.s3_uri or doc.s3_key:
+                s3_targets.append(doc.s3_uri or doc.s3_key)
+        for thread in threads:
+            for turn in thread.turns.all():
+                for artifact in (turn.artifacts or []):
+                    if isinstance(artifact, dict):
+                        key_or_uri = artifact.get('s3_uri') or artifact.get('s3_key')
+                        if key_or_uri:
+                            s3_targets.append(str(key_or_uri))
 
-    with transaction.atomic():
-        if thread_ids:
-            purge_langgraph_checkpoints(thread_ids)
-        deleted_count, _ = HubUser.objects.filter(id__in=user_ids).delete()
+        with transaction.atomic():
+            if thread_ids:
+                purge_langgraph_checkpoints(thread_ids)
+            deleted_count, _ = HubUser.objects.filter(id__in=user_ids).delete()
 
-    deleted_s3 = 0
-    if s3_targets:
-        deleted_s3 = media_storage.get_media_storage().delete_objects(s3_targets)
+        deleted_s3 = 0
+        if s3_targets:
+            deleted_s3 = media_storage.get_media_storage().delete_objects(s3_targets)
 
-    _logger.info(
-        'maintenance.guest_sandbox.cleaned',
-        deleted_users=len(user_ids),
-        deleted_threads=len(thread_ids),
-        deleted_s3_objects=deleted_s3,
-        cascade_rows=deleted_count,
-    )
-    return {
-        'deleted_users': len(user_ids),
-        'deleted_threads': len(thread_ids),
-        'deleted_s3_objects': deleted_s3,
-    }
+        _logger.info(
+            'maintenance.guest_sandbox.cleaned',
+            deleted_users=len(user_ids),
+            deleted_threads=len(thread_ids),
+            deleted_s3_objects=deleted_s3,
+            cascade_rows=deleted_count,
+        )
+        return {
+            'deleted_users': len(user_ids),
+            'deleted_threads': len(thread_ids),
+            'deleted_s3_objects': deleted_s3,
+        }
+    finally:
+        clear_run_context()
 
 
 @shared_task(name='agents.tasks.rollup_daily_usd_costs')
 def rollup_daily_usd_costs(*, target_date: str | None = None) -> dict[str, Any]:
     """Aggregate canonical USD Run costs for target_date (UTC) into DailyCostRollup and sync Redis."""
-    if target_date:
-        day = date.fromisoformat(target_date)
-    else:
-        day = datetime.now(dt_timezone.utc).date()
+    task_id = f'beat_{uuid.uuid4().hex[:12]}'
+    bind_run_context(run_id=task_id, id_correlation=f'cor_{task_id}')
+    try:
+        if target_date:
+            day = date.fromisoformat(target_date)
+        else:
+            day = datetime.now(dt_timezone.utc).date()
 
-    day_start = datetime(day.year, day.month, day.day, tzinfo=dt_timezone.utc)
-    day_end = day_start + timedelta(days=1)
-    month_start = datetime(day.year, day.month, 1, tzinfo=dt_timezone.utc)
+        day_start = datetime(day.year, day.month, day.day, tzinfo=dt_timezone.utc)
+        day_end = day_start + timedelta(days=1)
+        month_start = datetime(day.year, day.month, 1, tzinfo=dt_timezone.utc)
 
-    daily_rows = list(
-        Run.objects.filter(created_at__gte=day_start, created_at__lt=day_end)
-        .values('owner_id')
-        .annotate(
-            total_cost=Sum('cost_usd'),
-            total_tokens=Sum('total_tokens'),
-            run_count=Count('run_id'),
+        daily_rows = list(
+            Run.objects.filter(created_at__gte=day_start, created_at__lt=day_end)
+            .values('owner_id')
+            .annotate(
+                total_cost=Sum('cost_usd'),
+                total_tokens=Sum('total_tokens'),
+                run_count=Count('run_id'),
+            )
         )
-    )
 
-    per_user_daily: dict[str, Decimal] = {}
-    global_daily_cost = Decimal('0.000000')
-    global_daily_tokens = 0
-    global_daily_runs = 0
+        per_user_daily: dict[str, Decimal] = {}
+        global_daily_cost = Decimal('0.000000')
+        global_daily_tokens = 0
+        global_daily_runs = 0
 
-    for row in daily_rows:
-        owner_id = row['owner_id']
-        cost = row['total_cost'] or Decimal('0.000000')
-        tokens = int(row['total_tokens'] or 0)
-        count = int(row['run_count'] or 0)
-        per_user_daily[str(owner_id)] = cost
-        global_daily_cost += cost
-        global_daily_tokens += tokens
-        global_daily_runs += count
+        for row in daily_rows:
+            owner_id = row['owner_id']
+            cost = row['total_cost'] or Decimal('0.000000')
+            tokens = int(row['total_tokens'] or 0)
+            count = int(row['run_count'] or 0)
+            per_user_daily[str(owner_id)] = cost
+            global_daily_cost += cost
+            global_daily_tokens += tokens
+            global_daily_runs += count
+            DailyCostRollup.objects.update_or_create(
+                date=day,
+                owner_id=owner_id,
+                defaults={
+                    'total_cost_usd': cost,
+                    'total_tokens': tokens,
+                    'run_count': count,
+                },
+            )
+
         DailyCostRollup.objects.update_or_create(
             date=day,
-            owner_id=owner_id,
+            owner=None,
             defaults={
-                'total_cost_usd': cost,
-                'total_tokens': tokens,
-                'run_count': count,
+                'total_cost_usd': global_daily_cost,
+                'total_tokens': global_daily_tokens,
+                'run_count': global_daily_runs,
             },
         )
 
-    DailyCostRollup.objects.update_or_create(
-        date=day,
-        owner=None,
-        defaults={
-            'total_cost_usd': global_daily_cost,
-            'total_tokens': global_daily_tokens,
-            'run_count': global_daily_runs,
-        },
-    )
+        monthly_rows = list(
+            Run.objects.filter(created_at__gte=month_start, created_at__lt=day_end)
+            .values('owner_id')
+            .annotate(total_cost=Sum('cost_usd'))
+        )
+        per_user_monthly: dict[str, Decimal] = {}
+        global_monthly_cost = Decimal('0.000000')
+        for row in monthly_rows:
+            cost = row['total_cost'] or Decimal('0.000000')
+            per_user_monthly[str(row['owner_id'])] = cost
+            global_monthly_cost += cost
 
-    monthly_rows = list(
-        Run.objects.filter(created_at__gte=month_start, created_at__lt=day_end)
-        .values('owner_id')
-        .annotate(total_cost=Sum('cost_usd'))
-    )
-    per_user_monthly: dict[str, Decimal] = {}
-    global_monthly_cost = Decimal('0.000000')
-    for row in monthly_rows:
-        cost = row['total_cost'] or Decimal('0.000000')
-        per_user_monthly[str(row['owner_id'])] = cost
-        global_monthly_cost += cost
+        sync_daily_spend_counters(
+            day_str=day.strftime('%Y-%m-%d'),
+            month_str=day.strftime('%Y-%m'),
+            per_user_daily_usd=per_user_daily,
+            global_daily_usd=global_daily_cost,
+            per_user_monthly_usd=per_user_monthly,
+            global_monthly_usd=global_monthly_cost,
+        )
 
-    sync_daily_spend_counters(
-        day_str=day.strftime('%Y-%m-%d'),
-        month_str=day.strftime('%Y-%m'),
-        per_user_daily_usd=per_user_daily,
-        global_daily_usd=global_daily_cost,
-        per_user_monthly_usd=per_user_monthly,
-        global_monthly_usd=global_monthly_cost,
-    )
-
-    _logger.info(
-        'maintenance.cost_rollup.completed',
-        date=day.isoformat(),
-        user_count=len(per_user_daily),
-        global_cost_usd=str(global_daily_cost),
-    )
-    return {
-        'date': day.isoformat(),
-        'user_count': len(per_user_daily),
-        'global_cost_usd': str(global_daily_cost),
-    }
+        _logger.info(
+            'maintenance.cost_rollup.completed',
+            date=day.isoformat(),
+            user_count=len(per_user_daily),
+            global_cost_usd=str(global_daily_cost),
+        )
+        return {
+            'date': day.isoformat(),
+            'user_count': len(per_user_daily),
+            'global_cost_usd': str(global_daily_cost),
+        }
+    finally:
+        clear_run_context()
 
 
 @shared_task(name='agents.tasks.sync_fx_rates')
 def sync_fx_rates() -> dict[str, Any]:
     """Refresh USD FX rates into Redis cache with static fallback."""
-    result = sync_fx_rates_to_cache()
-    _logger.info(
-        'maintenance.fx_rates.synced',
-        source=result['source'],
-        currencies=list(result['rates'].keys()),
-    )
-    return result
+    task_id = f'beat_{uuid.uuid4().hex[:12]}'
+    bind_run_context(run_id=task_id, id_correlation=f'cor_{task_id}')
+    try:
+        result = sync_fx_rates_to_cache()
+        _logger.info(
+            'maintenance.fx_rates.synced',
+            source=result['source'],
+            currencies=list(result['rates'].keys()),
+        )
+        return result
+    finally:
+        clear_run_context()

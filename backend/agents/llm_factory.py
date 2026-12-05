@@ -87,7 +87,10 @@ def stream_chat_completion(
 ) -> Iterator[dict[str, Any]]:
     """
     Bridge Django TurnRunner into the pure-Python ai_engine AgentRegistry.
-    Yields event dicts: {'type': 'token.delta', 'delta': str} or {'type': 'artifact.ready', 'artifact': dict}.
+    Yields event dicts:
+      - {'type': 'token.delta', 'delta': str}
+      - {'type': 'artifact.ready', 'artifact': dict}
+      - {'type': 'usage', 'input_tokens': int, 'output_tokens': int, 'cost_usd': str}
     """
     ctx = run_context or RunContext(
         run_id=str(uuid.uuid4()),

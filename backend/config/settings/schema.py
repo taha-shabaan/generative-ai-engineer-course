@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from typing import Literal
 from urllib.parse import unquote, urlparse
@@ -175,8 +176,11 @@ class BaseBackendSettings(BaseSettings):
                                 rates[str(key).strip().upper()] = numeric
                         except (TypeError, ValueError):
                             continue
-            except ValueError:
-                pass
+            except ValueError as exc:
+                logging.getLogger(__name__).warning(
+                    'fx.static_rates_json_invalid: %s',
+                    exc,
+                )
         rates['USD'] = 1.0
         return rates
 

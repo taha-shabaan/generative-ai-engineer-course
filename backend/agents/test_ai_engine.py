@@ -254,3 +254,130 @@ class RuntimeRegistryCheckpointerTests(TestCase):
 
         # Reset cached registry so subsequent tests start clean
         llm_factory.reset_runtime_registry()
+
+
+class UsageEmissionTests(TestCase):
+    def test_stream_turn_emits_usage_with_provider_metadata_fallback_ollama_zero_and_image_cost(self):
+        from decimal import Decimal
+        from ai_engine.context import RunContext
+        from ai_engine.registry import AgentRegistry
+
+        registry = AgentRegistry()
+
+        # 1. Paid model with explicit usage_metadata on final chunk
+        class UsageChunkLlm:
+            def stream(self, messages):
+                yield type('Chunk', (), {'content': 'Hello ', 'usage_metadata': None})()
+                yield type(
+                    'Chunk',
+                    (),
+                    {
+                        'content': 'world',
+                        'usage_metadata': {'input_tokens': 120, 'output_tokens': 40, 'total_tokens': 160},
+                    },
+                )()
+
+        paid_ctx = RunContext(
+            run_id='run_paid_meta',
+            id_correlation='cor_paid_meta',
+            thread_id='thr_paid_meta',
+            agent_id='general',
+            model_profile={
+                'id': 'gemini-2.5-flash',
+                'name': 'Gemini 2.5 Flash',
+                'provider': 'Google',
+                'tier': 'cloud',
+                'pricing': {'input_per_1m_usd': '0.15', 'output_per_1m_usd': '0.60'},
+            },
+            visitor_id='vis_usage',
+        )
+        paid_events = list(
+            registry.stream_turn(
+                run_context=paid_ctx,
+                message='Explain usage tracking',
+                history=[],
+                model_factory=lambda _p: UsageChunkLlm(),
+            )
+        )
+        paid_usage = [e for e in paid_events if e.get('type') == 'usage']
+        self.assertEqual(len(paid_usage), 1)
+        self.assertEqual(paid_usage[0]['input_tokens'], 120)
+        self.assertEqual(paid_usage[0]['output_tokens'], 40)
+        # 120 * 0.15 / 1e6 + 40 * 0.60 / 1e6 = 0.000018 + 0.000024 = 0.000042
+        self.assertEqual(paid_usage[0]['cost_usd'], '0.000042')
+
+        # 2. Paid model without usage_metadata -> deterministic fallback token estimation
+        class NoUsageChunkLlm:
+            def stream(self, messages):
+                yield type('Chunk', (), {'content': 'Deterministic fallback output'})()
+
+        fallback_ctx = RunContext(
+            run_id='run_paid_fallback',
+            id_correlation='cor_paid_fallback',
+            thread_id='thr_paid_fallback',
+            agent_id='general',
+            model_profile={'id': 'gemini-2.5-flash', 'provider': 'Google', 'tier': 'cloud'},
+            visitor_id='vis_usage',
+        )
+        fallback_events = list(
+            registry.stream_turn(
+                run_context=fallback_ctx,
+                message='Prompt without provider usage metadata',
+                history=[],
+                model_factory=lambda _p: NoUsageChunkLlm(),
+            )
+        )
+        fallback_usage = [e for e in fallback_events if e.get('type') == 'usage']
+        self.assertEqual(len(fallback_usage), 1)
+        self.assertGreater(fallback_usage[0]['input_tokens'], 0)
+        self.assertGreater(fallback_usage[0]['output_tokens'], 0)
+        self.assertGreater(Decimal(fallback_usage[0]['cost_usd']), Decimal('0.000000'))
+
+        # 3. Local Ollama model -> $0.000000
+        ollama_ctx = RunContext(
+            run_id='run_ollama',
+            id_correlation='cor_ollama',
+            thread_id='thr_ollama',
+            agent_id='general',
+            model_profile={'id': 'ollama/qwen2.5:14b', 'provider': 'Ollama', 'tier': 'local', 'runtime': 'ollama'},
+            visitor_id='vis_usage',
+        )
+        ollama_events = list(
+            registry.stream_turn(
+                run_context=ollama_ctx,
+                message='Local prompt',
+                history=[],
+                model_factory=lambda _p: NoUsageChunkLlm(),
+            )
+        )
+        ollama_usage = [e for e in ollama_events if e.get('type') == 'usage']
+        self.assertEqual(len(ollama_usage), 1)
+        self.assertGreater(ollama_usage[0]['input_tokens'], 0)
+        self.assertGreater(ollama_usage[0]['output_tokens'], 0)
+        self.assertEqual(ollama_usage[0]['cost_usd'], '0.000000')
+
+        # 4. Image agent -> includes image generation cost when artifact is produced
+        image_ctx = RunContext(
+            run_id='run_img',
+            id_correlation='cor_img',
+            thread_id='thr_img',
+            agent_id='image',
+            model_profile={'id': 'ollama/qwen2.5:14b', 'provider': 'Ollama', 'tier': 'local', 'runtime': 'ollama'},
+            visitor_id='vis_usage',
+        )
+        image_events = list(
+            registry.stream_turn(
+                run_context=image_ctx,
+                message='A mountain sunrise',
+                history=[],
+                image_generator=lambda prompt, provider=None: {
+                    'provider': 'google',
+                    'model': 'imagen-3.0-generate-002',
+                    'summary': 'Generated image.',
+                    'artifact': {'id': 'img_1', 'kind': 'preview', 'title': 'generated-image.html', 'content': '<div/>'},
+                },
+            )
+        )
+        image_usage = [e for e in image_events if e.get('type') == 'usage']
+        self.assertEqual(len(image_usage), 1)
+        self.assertGreater(Decimal(image_usage[0]['cost_usd']), Decimal('0.000000'))

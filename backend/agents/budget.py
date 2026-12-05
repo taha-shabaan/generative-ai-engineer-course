@@ -6,6 +6,7 @@ import json
 import threading
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -115,6 +116,25 @@ class BudgetExceededError(Exception):
         super().__init__(
             message or f'Cloud budget cap exceeded ({breached_scope}). Switch to a $0.00 local Ollama model to continue.'
         )
+
+
+def build_budget_exceeded_payload(
+    exc: BudgetExceededError,
+    *,
+    suggested_fallback_model_id: str | None = None,
+) -> dict[str, Any]:
+    """Build the canonical 402 BUDGET_CAP_EXCEEDED error payload shared by TurnRunner and views."""
+    return {
+        'code': 'BUDGET_CAP_EXCEEDED',
+        'message': str(exc),
+        'status': 402,
+        'error_class': 'permanent',
+        'suggested_fallback_model_id': suggested_fallback_model_id,
+        'extra': {
+            'budget': exc.budget_snapshot,
+            'breached_scope': exc.breached_scope,
+        },
+    }
 
 
 def _to_micros(amount: Decimal | float | int | str) -> int:
@@ -259,19 +279,32 @@ def find_ollama_fallback(
     return str(local_models[0]['id'])
 
 
-def _static_fx_rates() -> dict[str, float]:
-    configured = getattr(settings, 'FX_STATIC_RATES', None)
-    rates: dict[str, float] = {'USD': 1.0, 'EGP': 50.0}
-    if isinstance(configured, dict):
-        for k, v in configured.items():
+def parse_positive_float_map(
+    raw: Mapping[Any, Any] | None,
+    *,
+    base: dict[str, float] | None = None,
+    force_usd_one: bool = True,
+) -> dict[str, float]:
+    """Parse a mapping of currency codes to positive floats, skipping invalid entries."""
+    result = dict(base) if base is not None else {}
+    if isinstance(raw, Mapping):
+        for key, val in raw.items():
             try:
-                num = float(v)
+                num = float(val)
                 if num > 0:
-                    rates[str(k).strip().upper()] = num
+                    code = str(key).strip().upper()
+                    if code:
+                        result[code] = num
             except (TypeError, ValueError):
                 continue
-    rates['USD'] = 1.0
-    return rates
+    if force_usd_one:
+        result['USD'] = 1.0
+    return result
+
+
+def _static_fx_rates() -> dict[str, float]:
+    configured = getattr(settings, 'FX_STATIC_RATES', None)
+    return parse_positive_float_map(configured, base={'USD': 1.0, 'EGP': 50.0})
 
 
 def _enabled_currencies() -> list[str]:
@@ -302,18 +335,9 @@ def get_fx_rates() -> tuple[dict[str, float], str]:
         try:
             parsed = json.loads(cached_raw) if isinstance(cached_raw, str) else cached_raw
             if isinstance(parsed, dict) and parsed:
-                merged = {**static_rates}
-                for k, v in parsed.items():
-                    try:
-                        num = float(v)
-                        if num > 0:
-                            merged[str(k).strip().upper()] = num
-                    except (TypeError, ValueError):
-                        continue
-                merged['USD'] = 1.0
-                return merged, 'redis'
-        except ValueError:
-            pass
+                return parse_positive_float_map(parsed, base=static_rates), 'redis'
+        except ValueError as exc:
+            _logger.warning('fx.cache_parse_failed', str_error_message=str(exc))
 
     return static_rates, 'static_fallback'
 
@@ -338,14 +362,7 @@ def sync_fx_rates_to_cache(
                     payload = json.loads(resp.read().decode('utf-8'))
             raw_rates = payload.get('rates') if isinstance(payload, dict) else None
             if isinstance(raw_rates, dict):
-                for code, val in raw_rates.items():
-                    try:
-                        num = float(val)
-                        if num > 0:
-                            rates[str(code).strip().upper()] = num
-                    except (TypeError, ValueError):
-                        continue
-                rates['USD'] = 1.0
+                rates = parse_positive_float_map(raw_rates, base=rates)
                 source = 'external_api'
         except (urllib.error.URLError, TimeoutError, ValueError, OSError, Exception) as exc:
             _logger.warning(

@@ -12,6 +12,7 @@ from django.utils import timezone
 from ai_engine.context import RunContext
 from agents.budget import (
     BudgetExceededError,
+    build_budget_exceeded_payload,
     check_and_reserve_budget,
     find_ollama_fallback,
     is_local_zero_cost_model,
@@ -189,7 +190,7 @@ class TurnRunner:
         )
 
         reserved_usd = Decimal('0.000000')
-        if not is_local_zero_cost_model(model_profile):
+        if not self._is_zero_cost_turn(agent_id=agent_id, model_profile=model_profile):
             reqs = get_agent_requirements(agent_id)
             ollama_fallback = find_ollama_fallback(
                 catalog,
@@ -200,15 +201,10 @@ class TurnRunner:
                 reserved_usd = check_and_reserve_budget(user_id=str(hub_user.id))
             except BudgetExceededError as exc:
                 raise TurnValidationError(
-                    code='BUDGET_CAP_EXCEEDED',
-                    message=str(exc),
-                    status=402,
-                    error_class='permanent',
-                    suggested_fallback_model_id=ollama_fallback,
-                    extra={
-                        'budget': exc.budget_snapshot,
-                        'breached_scope': exc.breached_scope,
-                    },
+                    **build_budget_exceeded_payload(
+                        exc,
+                        suggested_fallback_model_id=ollama_fallback,
+                    )
                 ) from exc
 
         toggles = payload.get('toggles') if isinstance(payload.get('toggles'), dict) else {}
@@ -377,9 +373,15 @@ class TurnRunner:
                         try:
                             cost_usd += Decimal(str(raw_cost))
                         except (InvalidOperation, ValueError):
-                            pass
+                            _logger.warning(
+                                'turn.usage_cost_parse_failed',
+                                raw_cost=str(raw_cost),
+                            )
         except Exception as exc:
-            if not is_local_zero_cost_model(prepared.model_profile):
+            if not self._is_zero_cost_turn(
+                agent_id=prepared.agent_id,
+                model_profile=prepared.model_profile,
+            ):
                 settle_budget_spend(
                     user_id=str(prepared.thread.owner_id),
                     reserved_usd=prepared.reserved_usd,
@@ -418,7 +420,10 @@ class TurnRunner:
         latency_ms = max(1, int((time.monotonic() - start_ts) * 1000))
         full_content = ''.join(chunks)
 
-        if is_local_zero_cost_model(prepared.model_profile):
+        if self._is_zero_cost_turn(
+            agent_id=prepared.agent_id,
+            model_profile=prepared.model_profile,
+        ):
             cost_usd = Decimal('0.000000')
         else:
             settle_budget_spend(
@@ -550,3 +555,10 @@ class TurnRunner:
             )
 
         return model_profile, suggested_fallback
+
+    @staticmethod
+    def _is_zero_cost_turn(*, agent_id: str, model_profile: dict[str, Any]) -> bool:
+        if agent_id == 'image':
+            image_provider = str(multimodal.get_configured_image_provider() or '').strip().lower()
+            return image_provider in ('local', 'ollama', 'mock', 'free')
+        return is_local_zero_cost_model(model_profile)

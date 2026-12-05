@@ -12,7 +12,15 @@ from langgraph.graph import END, START, StateGraph
 from ai_engine.capabilities import RagRetriever, WebSearcher, run_pre_llm_enrichment, search_web_context
 from ai_engine.checkpoint import STRICT_RECURSION_LIMIT
 from ai_engine.context import RunContext
-from ai_engine.llm import create_chat_model, extract_chunk_text
+from ai_engine.llm import (
+    calculate_image_cost_usd,
+    calculate_token_cost_usd,
+    create_chat_model,
+    estimate_messages_tokens,
+    estimate_tokens_from_text,
+    extract_chunk_text,
+    extract_chunk_usage,
+)
 from ai_engine.prompts import AGENT_IDS, build_system_prompt
 from ai_engine.workspace import WorkspaceHttpRequester, build_workspace_enrichment
 
@@ -138,6 +146,13 @@ class AgentRegistry:
                 summary = str(image_result.get('summary', '')).strip()
                 if summary:
                     writer({'type': 'token.delta', 'delta': summary})
+                image_cost = calculate_image_cost_usd(image_result)
+                writer({
+                    'type': 'usage',
+                    'input_tokens': estimate_tokens_from_text(state['user_message']),
+                    'output_tokens': estimate_tokens_from_text(summary),
+                    'cost_usd': f'{image_cost:.6f}',
+                })
                 return {'response_text': summary, 'artifacts': collected_artifacts}
 
             llm = bundle.model_factory(ctx.model_profile)
@@ -155,14 +170,36 @@ class AgentRegistry:
             )
 
             chunks: list[str] = []
+            meta_input_tokens = 0
+            meta_output_tokens = 0
             for chunk in llm.stream(messages):
                 delta = extract_chunk_text(chunk)
                 if delta:
                     chunks.append(delta)
                     writer({'type': 'token.delta', 'delta': delta})
+                in_tok, out_tok = extract_chunk_usage(chunk)
+                if in_tok > meta_input_tokens:
+                    meta_input_tokens = in_tok
+                if out_tok > meta_output_tokens:
+                    meta_output_tokens = out_tok
+
+            full_text = ''.join(chunks)
+            input_tokens = meta_input_tokens if meta_input_tokens > 0 else estimate_messages_tokens(messages)
+            output_tokens = meta_output_tokens if meta_output_tokens > 0 else estimate_tokens_from_text(full_text)
+            cost_usd = calculate_token_cost_usd(
+                ctx.model_profile,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+            )
+            writer({
+                'type': 'usage',
+                'input_tokens': input_tokens,
+                'output_tokens': output_tokens,
+                'cost_usd': f'{cost_usd:.6f}',
+            })
 
             return {
-                'response_text': ''.join(chunks),
+                'response_text': full_text,
                 'artifacts': collected_artifacts,
             }
 

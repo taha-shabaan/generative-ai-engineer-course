@@ -17,6 +17,7 @@ from agents import multimodal
 from agents import storage as media_storage
 from agents.budget import (
     BudgetExceededError,
+    build_budget_exceeded_payload,
     build_budget_snapshot,
     check_and_reserve_budget,
     find_ollama_fallback,
@@ -769,17 +770,12 @@ class VoiceTranscribeView(APIView):
         except BudgetExceededError as exc:
             ollama_fallback = find_ollama_fallback(get_models_catalog())
             return _error_response(
-                code='BUDGET_CAP_EXCEEDED',
-                message=str(exc),
-                status=402,
+                **build_budget_exceeded_payload(
+                    exc,
+                    suggested_fallback_model_id=ollama_fallback,
+                ),
                 correlation_id=correlation_id,
                 signed_cookie=signed_cookie,
-                error_class='permanent',
-                suggested_fallback_model_id=ollama_fallback,
-                extra={
-                    'budget': exc.budget_snapshot,
-                    'breached_scope': exc.breached_scope,
-                },
             )
 
         try:

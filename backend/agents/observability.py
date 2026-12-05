@@ -97,6 +97,11 @@ def sanitize_payload(value: Any) -> Any:
     return value
 
 
+def get_logger(name: str) -> Any:
+    """Return a bound structlog logger for the given module."""
+    return structlog.get_logger(name)
+
+
 def bind_run_context(
     *,
     id_correlation: str | None = None,
