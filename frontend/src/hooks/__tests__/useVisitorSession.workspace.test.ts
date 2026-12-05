@@ -25,18 +25,18 @@ describe('Google Workspace OAuth in useVisitorSession', () => {
     const completeGoogleWorkspaceCallback = vi.fn().mockResolvedValue({
       connected: true,
       mode: 'oauth',
-      can_connect: true,
+      canConnect: true,
       scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
-      expires_at: null,
-      connected_email: 'alice@example.com',
+      expiresAt: null,
+      connectedEmail: 'alice@example.com',
     });
     const disconnectGoogleWorkspace = vi.fn().mockResolvedValue({
       connected: false,
       mode: 'sandbox',
-      can_connect: true,
+      canConnect: true,
       scopes: [],
-      expires_at: null,
-      connected_email: null,
+      expiresAt: null,
+      connectedEmail: null,
     });
     const fetchAuthMe = vi
       .fn()
@@ -57,7 +57,7 @@ describe('Google Workspace OAuth in useVisitorSession', () => {
       extractOAuthAccessTokenFromHash: () => null,
       buildSupabaseGoogleOAuthUrl: vi.fn(),
       connectGoogleWorkspace: vi.fn().mockResolvedValue({
-        auth_url: 'https://accounts.google.com/o/oauth2/v2/auth?state=s1',
+        authUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=s1',
         state: 's1',
       }),
       completeGoogleWorkspaceCallback,

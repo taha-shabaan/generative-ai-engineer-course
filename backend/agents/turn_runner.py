@@ -10,12 +10,12 @@ import structlog
 from django.utils import timezone
 
 from ai_engine.context import RunContext
+from ai_engine.llm import FREE_IMAGE_PROVIDERS, is_local_zero_cost_profile
 from agents.budget import (
     BudgetExceededError,
     build_budget_exceeded_payload,
     check_and_reserve_budget,
     find_ollama_fallback,
-    is_local_zero_cost_model,
     settle_budget_spend,
 )
 from agents.identity import (
@@ -560,5 +560,5 @@ class TurnRunner:
     def _is_zero_cost_turn(*, agent_id: str, model_profile: dict[str, Any]) -> bool:
         if agent_id == 'image':
             image_provider = str(multimodal.get_configured_image_provider() or '').strip().lower()
-            return image_provider in ('local', 'ollama', 'mock', 'free')
-        return is_local_zero_cost_model(model_profile)
+            return image_provider in FREE_IMAGE_PROVIDERS
+        return is_local_zero_cost_profile(model_profile)

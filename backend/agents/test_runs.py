@@ -198,6 +198,8 @@ class AsyncJobsApiTests(APITestCase):
         doc = RagDocument.objects.get(id=doc_id)
         self.assertEqual(doc.status, RagDocument.STATUS_READY)
         self.assertGreaterEqual(len(doc.content_chunks), 1)
+        stored_run = Run.objects.get(run_id=payload['run_id'])
+        self.assertNotIn('url', stored_run.result_pointers)
 
     def test_bulk_email_report_validates_payload_returns_202_and_completes_for_guest(self):
         bad_resp = self.client.post(
@@ -230,6 +232,47 @@ class AsyncJobsApiTests(APITestCase):
         self.assertTrue(run_data['result']['simulated'])
         self.assertEqual(run_data['result']['sent_count'], 2)
         self.assertEqual(run_data['result']['recipients'], ['alice@example.com', 'bob@example.com'])
+
+    def test_bulk_email_report_delivers_via_gmail_api_when_oauth_connected(self):
+        from unittest.mock import patch
+
+        oauth_user = HubUser.objects.create(
+            owner_type=HubUser.OWNER_OAUTH,
+            oauth_sub='sub_bulk_email_1',
+            email='ops@example.com',
+            display_name='Ops User',
+        )
+        run = Run.objects.create(
+            id_correlation='cor_bulk_oauth',
+            owner=oauth_user,
+            agent_id='email',
+            run_kind=Run.KIND_BULK_EMAIL,
+            status=Run.STATUS_QUEUED,
+        )
+        sent_calls: list[dict] = []
+
+        def fake_http(method: str, url: str, token: str, body: dict | None = None) -> dict:
+            sent_calls.append({'method': method, 'url': url, 'token': token, 'body': body})
+            return {'id': 'msg_oauth_1'}
+
+        from agents.tasks import send_bulk_email_report_task
+
+        with (
+            patch('agents.tasks.resolve_workspace_access_token', return_value='ya29.bulk-token'),
+            patch('agents.tasks.default_workspace_http_request', side_effect=fake_http),
+        ):
+            result = send_bulk_email_report_task(
+                run_id=str(run.run_id),
+                recipients=['alice@example.com'],
+                subject='Weekly KPI',
+                body='All systems green.',
+            )
+
+        self.assertEqual(result['mode'], 'oauth')
+        self.assertEqual(result['sent_count'], 1)
+        self.assertEqual(result['failed_count'], 0)
+        self.assertEqual(len(sent_calls), 1)
+        self.assertEqual(sent_calls[0]['token'], 'ya29.bulk-token')
 
 
 class ScheduledMaintenanceTasksTests(TestCase):

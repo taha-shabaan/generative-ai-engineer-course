@@ -22,8 +22,9 @@ describe('S3 presigned media rendering and workspace hooks', () => {
       chunks: 8,
       size: '120 KB',
       status: 'ready' as const,
-      s3_key: 'hub/rag/user1/rag_1_architecture.pdf',
-      s3_uri: 's3://ai-hub-media/hub/rag/user1/rag_1_architecture.pdf',
+      active: true,
+      s3Key: 'hub/rag/user1/rag_1_architecture.pdf',
+      s3Uri: 's3://ai-hub-media/hub/rag/user1/rag_1_architecture.pdf',
       url: 'https://ai-hub-media.s3.amazonaws.com/hub/rag/user1/rag_1_architecture.pdf?X-Amz-Signature=abc',
     });
 
@@ -45,8 +46,8 @@ describe('S3 presigned media rendering and workspace hooks', () => {
 
     expect(result.current.ragDocs[0]).toMatchObject({
       id: 'rag_1',
-      s3_key: 'hub/rag/user1/rag_1_architecture.pdf',
-      s3_uri: 's3://ai-hub-media/hub/rag/user1/rag_1_architecture.pdf',
+      s3Key: 'hub/rag/user1/rag_1_architecture.pdf',
+      s3Uri: 's3://ai-hub-media/hub/rag/user1/rag_1_architecture.pdf',
       url: 'https://ai-hub-media.s3.amazonaws.com/hub/rag/user1/rag_1_architecture.pdf?X-Amz-Signature=abc',
     });
   });
@@ -66,8 +67,8 @@ describe('S3 presigned media rendering and workspace hooks', () => {
             size: '42 KB',
             status: 'ready',
             active: true,
-            s3_key: 'hub/rag/spec.pdf',
-            s3_uri: 's3://ai-hub-media/hub/rag/spec.pdf',
+            s3Key: 'hub/rag/spec.pdf',
+            s3Uri: 's3://ai-hub-media/hub/rag/spec.pdf',
             url: presignedUrl,
           },
         ]}
@@ -95,8 +96,8 @@ describe('S3 presigned media rendering and workspace hooks', () => {
             kind: 'preview',
             title: 'generated-image.html',
             content: '',
-            s3_key: 'hub/generated/img_1.png',
-            s3_uri: 's3://ai-hub-media/hub/generated/img_1.png',
+            s3Key: 'hub/generated/img_1.png',
+            s3Uri: 's3://ai-hub-media/hub/generated/img_1.png',
             url: presignedImageUrl,
           },
         ]}

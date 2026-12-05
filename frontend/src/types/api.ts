@@ -2,14 +2,23 @@ import type {
   AgentId,
   Artifact,
   AuthMode,
+  BudgetScope,
+  BudgetSnapshot,
+  CurrencyAmount,
   ErrorClass,
   ModelCapabilities,
   ModelProfile,
   ModelRuntime,
   ModelTier,
+  RagDoc,
+  RunDetail,
+  RunKind,
+  RunStatus,
   SheetRow,
   ThreadRecord,
   VisitorIdentity,
+  WorkspaceOAuthConnect,
+  WorkspaceOAuthStatus,
 } from './domain';
 
 export interface CurrencyAmountDto {
@@ -119,6 +128,20 @@ export interface ModelsCatalog {
   };
 }
 
+export interface ArtifactDto {
+  id: string;
+  kind: 'sheet' | 'rag_doc' | 'code' | 'preview';
+  title: string;
+  path?: string;
+  language?: string;
+  content: string;
+  s3_key?: string;
+  s3_uri?: string;
+  s3Key?: string;
+  s3Uri?: string;
+  url?: string;
+}
+
 export interface TurnDto {
   id: string;
   role: 'user' | 'assistant';
@@ -129,7 +152,7 @@ export interface TurnDto {
   model_tier?: ModelTier;
   latency_ms?: number;
   agent_id?: AgentId;
-  artifacts?: Artifact[];
+  artifacts?: ArtifactDto[];
 }
 
 export interface ThreadDto {
@@ -223,8 +246,7 @@ export interface RagUploadResponseDto {
   url?: string;
 }
 
-export type RunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
-export type RunKind = 'turn' | 'rag_ingest' | 'bulk_email' | 'maintenance';
+export type { RunKind, RunStatus } from './domain';
 
 export interface RunDetailDto {
   run_id: string;
@@ -259,6 +281,14 @@ export interface RagUploadAcceptedDto {
   run_kind: RunKind;
   poll_url: string;
   document: RagUploadResponseDto;
+}
+
+export interface BulkEmailAcceptedDto {
+  run_id: string;
+  id_correlation: string;
+  status: RunStatus;
+  run_kind: RunKind;
+  poll_url: string;
 }
 
 export interface VoiceTranscribeResponseDto {
@@ -335,7 +365,124 @@ export function mapThreadDto(dto: ThreadDto): ThreadRecord {
       modelTier: turn.model_tier,
       latencyMs: turn.latency_ms,
       agentId: turn.agent_id,
-      artifacts: turn.artifacts,
+      artifacts: turn.artifacts?.map(mapArtifactDto),
     })),
+  };
+}
+
+export function mapArtifactDto(dto: ArtifactDto): Artifact {
+  return {
+    id: dto.id,
+    kind: dto.kind,
+    title: dto.title,
+    path: dto.path,
+    language: dto.language,
+    content: dto.content,
+    s3Key: dto.s3Key ?? dto.s3_key,
+    s3Uri: dto.s3Uri ?? dto.s3_uri,
+    url: dto.url,
+  };
+}
+
+export function mapRagDocDto(dto: RagUploadResponseDto): RagDoc {
+  return {
+    id: dto.id,
+    name: dto.name,
+    pages: dto.pages,
+    chunks: dto.chunks,
+    size: dto.size,
+    status: dto.status,
+    active: true,
+    s3Key: dto.s3_key,
+    s3Uri: dto.s3_uri,
+    url: dto.url,
+  };
+}
+
+function mapCurrencyAmountDto(dto: CurrencyAmountDto): CurrencyAmount {
+  return {
+    rate: dto.rate,
+    spent: dto.spent,
+    cap: dto.cap,
+    remaining: dto.remaining,
+    formattedSpent: dto.formatted_spent,
+    formattedCap: dto.formatted_cap,
+    formattedRemaining: dto.formatted_remaining,
+  };
+}
+
+function mapBudgetScopeDto(dto: BudgetScopeDto): BudgetScope {
+  const currencies: Record<string, CurrencyAmount> = {};
+  for (const [code, amount] of Object.entries(dto.currencies ?? {})) {
+    currencies[code] = mapCurrencyAmountDto(amount);
+  }
+  return {
+    spentUsd: dto.spent_usd,
+    capUsd: dto.cap_usd,
+    remainingUsd: dto.remaining_usd,
+    percentUsed: dto.percent_used,
+    exceeded: dto.exceeded,
+    currencies,
+  };
+}
+
+export function mapBudgetSnapshotDto(dto: BudgetSnapshotDto): BudgetSnapshot {
+  return {
+    canonicalCurrency: dto.canonical_currency,
+    enabledCurrencies: dto.enabled_currencies,
+    fxRates: dto.fx_rates,
+    fxSource: dto.fx_source,
+    userDaily: mapBudgetScopeDto(dto.user_daily),
+    userMonthly: mapBudgetScopeDto(dto.user_monthly),
+    globalDaily: mapBudgetScopeDto(dto.global_daily),
+    globalMonthly: mapBudgetScopeDto(dto.global_monthly),
+  };
+}
+
+export function mapWorkspaceOAuthStatusDto(dto: WorkspaceOAuthStatusDto): WorkspaceOAuthStatus {
+  return {
+    connected: dto.connected,
+    mode: dto.mode,
+    canConnect: dto.can_connect,
+    scopes: dto.scopes,
+    expiresAt: dto.expires_at,
+    connectedEmail: dto.connected_email,
+  };
+}
+
+export function mapWorkspaceOAuthConnectDto(dto: WorkspaceOAuthConnectDto): WorkspaceOAuthConnect {
+  return {
+    authUrl: dto.auth_url,
+    state: dto.state,
+  };
+}
+
+export function mapRunDetailDto(dto: RunDetailDto): RunDetail {
+  return {
+    runId: dto.run_id,
+    correlationId: dto.id_correlation,
+    runKind: dto.run_kind,
+    status: dto.status,
+    agentId: dto.agent_id,
+    modelId: dto.model_id,
+    threadId: dto.thread_id,
+    turnId: dto.turn_id,
+    inputTokens: dto.input_tokens,
+    outputTokens: dto.output_tokens,
+    totalTokens: dto.total_tokens,
+    costUsd: dto.cost_usd,
+    latencyMs: dto.latency_ms,
+    progress: dto.progress,
+    result: dto.result,
+    error: dto.error
+      ? {
+          code: dto.error.code,
+          message: dto.error.message,
+          errorClass: dto.error.error_class,
+        }
+      : null,
+    createdAt: dto.created_at,
+    startedAt: dto.started_at,
+    completedAt: dto.completed_at,
   };
 }

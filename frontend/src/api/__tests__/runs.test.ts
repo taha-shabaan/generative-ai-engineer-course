@@ -115,8 +115,9 @@ describe('202 Accepted async Run polling', () => {
       chunks: 14,
       size: '2 KB',
       status: 'ready',
-      s3_key: 'hub/rag/u1/doc_1_q4.pdf',
-      s3_uri: 's3://bucket/hub/rag/u1/doc_1_q4.pdf',
+      active: true,
+      s3Key: 'hub/rag/u1/doc_1_q4.pdf',
+      s3Uri: 's3://bucket/hub/rag/u1/doc_1_q4.pdf',
       url: 'https://s3.example.com/q4.pdf?sig=2',
     });
     expect(progressStages).toEqual(['chunking_and_indexing', 'completed']);

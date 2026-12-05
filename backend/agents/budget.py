@@ -16,6 +16,8 @@ import structlog
 from django.conf import settings
 from django.core.cache import cache
 
+from ai_engine.llm import is_local_zero_cost_profile as is_local_zero_cost_model
+
 _logger = structlog.get_logger('agents.budget')
 
 MICROS_PER_USD = 1_000_000
@@ -239,16 +241,6 @@ def get_redis_client() -> redis.Redis | None:
     if not redis_url:
         return None
     return redis.Redis.from_url(redis_url, decode_responses=True)
-
-
-def is_local_zero_cost_model(model_profile: dict[str, Any] | None) -> bool:
-    """Return True for $0.00 local Model Profiles (e.g., Ollama) exempt from cloud Budget Caps."""
-    if not model_profile:
-        return False
-    tier = str(model_profile.get('tier') or '').lower()
-    runtime = str(model_profile.get('runtime') or '').lower()
-    model_id = str(model_profile.get('id') or '').lower()
-    return tier == 'local' or runtime == 'ollama' or model_id.startswith('ollama/')
 
 
 def find_ollama_fallback(

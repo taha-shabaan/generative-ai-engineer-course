@@ -1,7 +1,6 @@
 import { AlertTriangle, X } from 'lucide-react';
 import type { HubThemeTokens } from '../../styles/themes';
-import type { BudgetSnapshotDto } from '../../types/api';
-import type { LocalRuntimeStatus, ModelProfile } from '../../types/domain';
+import type { BudgetSnapshot, LocalRuntimeStatus, ModelProfile } from '../../types/domain';
 
 export interface RuntimeGuardrailIssue {
   status: 402 | 429;
@@ -10,7 +9,7 @@ export interface RuntimeGuardrailIssue {
   correlationId?: string;
   retryAfterSeconds?: number;
   breachedScope?: string;
-  budget?: BudgetSnapshotDto;
+  budget?: BudgetSnapshot;
   suggestedFallbackModelId?: string;
 }
 
@@ -148,11 +147,13 @@ export function RuntimeGuardrailBanner({
   }
 
   const scopeKey =
-    guardrail.breachedScope === 'user_monthly' ||
-    guardrail.breachedScope === 'global_daily' ||
-    guardrail.breachedScope === 'global_monthly'
-      ? guardrail.breachedScope
-      : 'user_daily';
+    guardrail.breachedScope === 'user_monthly'
+      ? 'userMonthly'
+      : guardrail.breachedScope === 'global_daily'
+        ? 'globalDaily'
+        : guardrail.breachedScope === 'global_monthly'
+          ? 'globalMonthly'
+          : 'userDaily';
   const scopeBreakdown = guardrail.budget?.[scopeKey];
   const usdBreakdown = scopeBreakdown?.currencies?.USD;
   const activeBreakdown =
@@ -172,12 +173,12 @@ export function RuntimeGuardrailBanner({
         <div className={`flex flex-wrap items-center gap-2 text-[11px] ${theme.mutedText}`}>
           {guardrail.status === 402 && usdBreakdown && (
             <span>
-              USD: {usdBreakdown.formatted_spent} / {usdBreakdown.formatted_cap}
+              USD: {usdBreakdown.formattedSpent} / {usdBreakdown.formattedCap}
             </span>
           )}
           {guardrail.status === 402 && activeBreakdown && (
             <span>
-              · {activeBreakdown.formatted_spent} / {activeBreakdown.formatted_cap}
+              · {activeBreakdown.formattedSpent} / {activeBreakdown.formattedCap}
             </span>
           )}
           {guardrail.status === 429 && guardrail.retryAfterSeconds != null && (

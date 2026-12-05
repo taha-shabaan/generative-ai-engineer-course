@@ -1,11 +1,13 @@
 import { apiRequest } from './client';
 import {
   mapAuthMeDto,
+  mapWorkspaceOAuthConnectDto,
+  mapWorkspaceOAuthStatusDto,
   type AuthMeDto,
   type WorkspaceOAuthConnectDto,
   type WorkspaceOAuthStatusDto,
 } from '../types/api';
-import type { VisitorIdentity } from '../types/domain';
+import type { VisitorIdentity, WorkspaceOAuthConnect, WorkspaceOAuthStatus } from '../types/domain';
 
 export async function fetchAuthMe(): Promise<VisitorIdentity> {
   const dto = await apiRequest<AuthMeDto>('/api/auth/me', { method: 'GET' });
@@ -24,19 +26,20 @@ export async function logoutUser(): Promise<void> {
   await apiRequest<void>('/api/auth/logout', { method: 'POST' });
 }
 
-export async function connectGoogleWorkspace(redirectUri?: string): Promise<WorkspaceOAuthConnectDto> {
-  return apiRequest<WorkspaceOAuthConnectDto>('/api/workspace/oauth/connect', {
+export async function connectGoogleWorkspace(redirectUri?: string): Promise<WorkspaceOAuthConnect> {
+  const dto = await apiRequest<WorkspaceOAuthConnectDto>('/api/workspace/oauth/connect', {
     method: 'POST',
     body: redirectUri ? { redirect_uri: redirectUri } : {},
   });
+  return mapWorkspaceOAuthConnectDto(dto);
 }
 
 export async function completeGoogleWorkspaceCallback(
   code: string,
   state: string,
   redirectUri?: string,
-): Promise<WorkspaceOAuthStatusDto> {
-  return apiRequest<WorkspaceOAuthStatusDto>('/api/workspace/oauth/callback', {
+): Promise<WorkspaceOAuthStatus> {
+  const dto = await apiRequest<WorkspaceOAuthStatusDto>('/api/workspace/oauth/callback', {
     method: 'POST',
     body: {
       code,
@@ -44,13 +47,15 @@ export async function completeGoogleWorkspaceCallback(
       ...(redirectUri ? { redirect_uri: redirectUri } : {}),
     },
   });
+  return mapWorkspaceOAuthStatusDto(dto);
 }
 
-export async function disconnectGoogleWorkspace(): Promise<WorkspaceOAuthStatusDto> {
-  return apiRequest<WorkspaceOAuthStatusDto>('/api/workspace/oauth/disconnect', {
+export async function disconnectGoogleWorkspace(): Promise<WorkspaceOAuthStatus> {
+  const dto = await apiRequest<WorkspaceOAuthStatusDto>('/api/workspace/oauth/disconnect', {
     method: 'POST',
     body: {},
   });
+  return mapWorkspaceOAuthStatusDto(dto);
 }
 
 export interface OAuthCallbackParams {

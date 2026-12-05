@@ -65,8 +65,8 @@ export interface Artifact {
   path?: string;
   language?: string;
   content: string;
-  s3_key?: string;
-  s3_uri?: string;
+  s3Key?: string;
+  s3Uri?: string;
   url?: string;
 }
 
@@ -113,9 +113,91 @@ export interface RagDoc {
   size: string;
   status: 'indexing' | 'ready' | 'failed';
   active: boolean;
-  s3_key?: string;
-  s3_uri?: string;
+  s3Key?: string;
+  s3Uri?: string;
   url?: string;
+}
+
+export interface CurrencyAmount {
+  rate: number;
+  spent: number;
+  cap: number;
+  remaining: number;
+  formattedSpent: string;
+  formattedCap: string;
+  formattedRemaining: string;
+}
+
+export interface BudgetScope {
+  spentUsd: number;
+  capUsd: number;
+  remainingUsd: number;
+  percentUsed: number;
+  exceeded: boolean;
+  currencies: Record<string, CurrencyAmount>;
+}
+
+export interface BudgetSnapshot {
+  canonicalCurrency: 'USD';
+  enabledCurrencies: string[];
+  fxRates: Record<string, number>;
+  fxSource: 'redis' | 'static_fallback' | string;
+  userDaily: BudgetScope;
+  userMonthly: BudgetScope;
+  globalDaily: BudgetScope;
+  globalMonthly: BudgetScope;
+}
+
+export interface WorkspaceOAuthStatus {
+  connected: boolean;
+  mode: 'oauth' | 'sandbox';
+  canConnect: boolean;
+  scopes: string[];
+  expiresAt: string | null;
+  connectedEmail: string | null;
+}
+
+export interface WorkspaceOAuthConnect {
+  authUrl: string;
+  state: string;
+}
+
+export type RunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+export type RunKind = 'turn' | 'rag_ingest' | 'bulk_email' | 'maintenance';
+
+export interface RunDetail {
+  runId: string;
+  correlationId: string;
+  runKind: RunKind;
+  status: RunStatus;
+  agentId: string;
+  modelId: string;
+  threadId: string | null;
+  turnId: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  costUsd: string;
+  latencyMs: number | null;
+  progress: Record<string, unknown>;
+  result: Record<string, unknown>;
+  error: {
+    code: string;
+    message: string;
+    errorClass: ErrorClass;
+  } | null;
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+export interface BulkEmailReportResult {
+  runId: string;
+  mode: 'oauth' | 'sandbox' | string;
+  simulated: boolean;
+  sentCount: number;
+  failedCount: number;
+  recipients: string[];
 }
 
 export interface CodeArtifactFile {

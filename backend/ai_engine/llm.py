@@ -24,6 +24,7 @@ _MODEL_PRICING_PER_1M: dict[str, tuple[Decimal, Decimal]] = {
     'gpt-4o-mini': (Decimal('0.15'), Decimal('0.60')),
 }
 _DEFAULT_IMAGE_GENERATION_COST_USD = Decimal('0.040000')
+FREE_IMAGE_PROVIDERS: tuple[str, ...] = ('local', 'ollama', 'mock', 'free')
 
 
 def create_chat_model(model_profile: Mapping[str, Any]) -> BaseChatModel:
@@ -189,6 +190,6 @@ def calculate_image_cost_usd(image_result: Mapping[str, Any] | None) -> Decimal:
     if not isinstance(artifact, Mapping):
         return Decimal('0.000000')
     provider = str(image_result.get('provider') or artifact.get('provider') or '').strip().lower()
-    if provider in ('local', 'ollama', 'mock', 'free'):
+    if provider in FREE_IMAGE_PROVIDERS:
         return Decimal('0.000000')
     return _DEFAULT_IMAGE_GENERATION_COST_USD

@@ -211,8 +211,8 @@ export function useVisitorSession(
     setIsAuthBusy(true);
     try {
       const redirectUri = `${window.location.origin}${window.location.pathname}`;
-      const { auth_url } = await authApi.connectGoogleWorkspace(redirectUri);
-      window.location.assign(auth_url);
+      const { authUrl } = await authApi.connectGoogleWorkspace(redirectUri);
+      window.location.assign(authUrl);
     } catch (err) {
       setIdentityError(err instanceof Error ? err.message : 'Unable to start Google Workspace OAuth');
       setIsAuthBusy(false);

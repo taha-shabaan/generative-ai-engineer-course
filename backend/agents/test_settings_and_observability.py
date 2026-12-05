@@ -221,7 +221,7 @@ class ObservabilitySanitizerTests(SimpleTestCase):
 
 class HealthEndpointTests(APITestCase):
     @override_settings(REDIS_URL='redis://default:secret@localhost:6379/0')
-    @patch('agents.views.redis.from_url')
+    @patch('agents.observability.redis.from_url')
     def test_health_returns_200_when_postgres_and_redis_are_reachable(self, mock_redis_from_url):
         mock_client = MagicMock()
         mock_client.ping.return_value = True
@@ -238,7 +238,7 @@ class HealthEndpointTests(APITestCase):
         self.assertEqual(data['checks']['redis']['status'], 'ok')
 
     @override_settings(REDIS_URL='redis://default:supersecret@redis.internal:6379/0')
-    @patch('agents.views.redis.from_url')
+    @patch('agents.observability.redis.from_url')
     def test_health_returns_503_when_redis_is_unreachable_without_leaking_secret(self, mock_redis_from_url):
         mock_client = MagicMock()
         mock_client.ping.side_effect = ConnectionError(
@@ -256,8 +256,8 @@ class HealthEndpointTests(APITestCase):
         self.assertNotIn('supersecret', response.content.decode('utf-8'))
 
     @override_settings(REDIS_URL='redis://localhost:6379/0')
-    @patch('agents.views.connection.cursor')
-    @patch('agents.views.redis.from_url')
+    @patch('django.db.connection.cursor')
+    @patch('agents.observability.redis.from_url')
     def test_health_returns_503_when_postgres_is_unreachable(self, mock_redis_from_url, mock_cursor):
         mock_client = MagicMock()
         mock_client.ping.return_value = True

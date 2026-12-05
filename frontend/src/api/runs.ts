@@ -1,11 +1,12 @@
 import { ApiError, apiRequest } from './client';
-import type { RunDetailDto } from '../types/api';
+import { mapRunDetailDto, type RunDetailDto } from '../types/api';
+import type { RunDetail } from '../types/domain';
 
 export interface PollRunOptions {
   intervalMs?: number;
   maxAttempts?: number;
   signal?: AbortSignal;
-  onProgress?: (run: RunDetailDto) => void;
+  onProgress?: (run: RunDetail) => void;
 }
 
 function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
@@ -29,17 +30,18 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
 export async function fetchRunStatus(
   runId: string,
   options: { signal?: AbortSignal } = {},
-): Promise<RunDetailDto> {
-  return apiRequest<RunDetailDto>(`/api/runs/${encodeURIComponent(runId)}`, {
+): Promise<RunDetail> {
+  const dto = await apiRequest<RunDetailDto>(`/api/runs/${encodeURIComponent(runId)}`, {
     method: 'GET',
     signal: options.signal,
   });
+  return mapRunDetailDto(dto);
 }
 
 export async function pollRunUntilSettled(
   runId: string,
   options: PollRunOptions = {},
-): Promise<RunDetailDto> {
+): Promise<RunDetail> {
   const { intervalMs = 500, maxAttempts = 60, signal, onProgress } = options;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -52,10 +54,10 @@ export async function pollRunUntilSettled(
     if (run.status === 'failed' || run.status === 'cancelled') {
       throw new ApiError({
         message: run.error?.message ?? `Background run ${run.status}.`,
-        status: run.error?.error_class === 'transient' ? 503 : 422,
+        status: run.error?.errorClass === 'transient' ? 503 : 422,
         code: run.error?.code ?? 'RUN_FAILED',
-        errorClass: run.error?.error_class ?? 'permanent',
-        correlationId: run.id_correlation,
+        errorClass: run.error?.errorClass ?? 'permanent',
+        correlationId: run.correlationId,
       });
     }
 

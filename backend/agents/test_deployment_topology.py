@@ -58,21 +58,23 @@ class ContainerTopologyTests(SimpleTestCase):
         lines = {line.strip().lower() for line in reqs.splitlines() if line.strip() and not line.strip().startswith('#')}
         self.assertIn('gunicorn', lines)
         self.assertIn('uvicorn', lines)
+        self.assertIn('uvicorn-worker', lines)
 
     def test_dockerfile_wires_asgi_gunicorn_and_healthcheck(self):
         dockerfile = (self.repo_root / 'backend' / 'Dockerfile').read_text(encoding='utf-8')
+        self.assertIn('config.settings.prod', dockerfile)
         self.assertIn('collectstatic --noinput', dockerfile)
         self.assertIn('EXPOSE 8000', dockerfile)
         self.assertIn('/api/health', dockerfile)
         self.assertIn('config.asgi:application', dockerfile)
-        self.assertIn('uvicorn.workers.UvicornWorker', dockerfile)
+        self.assertIn('uvicorn_worker.UvicornWorker', dockerfile)
 
     def test_compose_wires_web_worker_beat_redis_and_pre_deploy(self):
         compose = (self.repo_root / 'docker-compose.yml').read_text(encoding='utf-8')
         for service in ('redis:', 'pre-deploy:', 'web:', 'worker:', 'beat:'):
             self.assertIn(service, compose)
         self.assertIn('"manage.py", "pre_deploy"', compose)
-        self.assertIn('"gunicorn", "config.asgi:application", "-k", "uvicorn.workers.UvicornWorker"', compose)
+        self.assertIn('"gunicorn", "config.asgi:application", "-k", "uvicorn_worker.UvicornWorker"', compose)
         self.assertIn('"celery", "-A", "config", "worker"', compose)
         self.assertIn('"celery", "-A", "config", "beat"', compose)
         self.assertIn('/api/health', compose)

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { fetchBudgetSnapshot } from '../api/budget';
-import type { BudgetSnapshotDto } from '../types/api';
+import type { BudgetSnapshot } from '../types/domain';
 
 const CURRENCY_STORAGE_KEY = 'hub_budget_currency';
 
@@ -12,7 +12,7 @@ function readInitialCurrency(): string {
 }
 
 export function useBudget() {
-  const [budget, setBudget] = useState<BudgetSnapshotDto | null>(null);
+  const [budget, setBudget] = useState<BudgetSnapshot | null>(null);
   const [selectedCurrency, setSelectedCurrencyState] = useState<string>(readInitialCurrency);
 
   const setSelectedCurrency = useCallback((currency: string) => {

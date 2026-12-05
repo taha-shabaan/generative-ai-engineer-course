@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getHubTheme } from '../../../styles/themes';
-import type { BudgetSnapshotDto } from '../../../types/api';
+import { mapBudgetSnapshotDto, type BudgetSnapshotDto } from '../../../types/api';
+import type { BudgetSnapshot } from '../../../types/domain';
 import { HubShell } from '../../shell/HubShell';
 import { BudgetMeter } from '../BudgetMeter';
 import { RuntimeGuardrailBanner } from '../GuardrailBanner';
@@ -101,6 +102,8 @@ const SAMPLE_BUDGET: BudgetSnapshotDto = {
   },
 };
 
+const SAMPLE_BUDGET_DOMAIN: BudgetSnapshot = mapBudgetSnapshotDto(SAMPLE_BUDGET);
+
 describe('BudgetMeter and 402/429 Guardrails', () => {
   const theme = getHubTheme('dark');
 
@@ -118,7 +121,7 @@ describe('BudgetMeter and 402/429 Guardrails', () => {
     const { rerender } = render(
       <BudgetMeter
         theme={theme}
-        budget={SAMPLE_BUDGET}
+        budget={SAMPLE_BUDGET_DOMAIN}
         selectedCurrency="USD"
         onSelectCurrency={onSelectCurrency}
       />,
@@ -133,7 +136,7 @@ describe('BudgetMeter and 402/429 Guardrails', () => {
     rerender(
       <BudgetMeter
         theme={theme}
-        budget={SAMPLE_BUDGET}
+        budget={SAMPLE_BUDGET_DOMAIN}
         selectedCurrency="EGP"
         onSelectCurrency={onSelectCurrency}
       />,
@@ -154,7 +157,7 @@ describe('BudgetMeter and 402/429 Guardrails', () => {
           message: 'Cloud budget cap exceeded (user_daily).',
           correlationId: 'cor_402_ui',
           breachedScope: 'user_daily',
-          budget: SAMPLE_BUDGET,
+          budget: SAMPLE_BUDGET_DOMAIN,
           suggestedFallbackModelId: 'ollama/qwen2.5:14b',
         }}
         selectedCurrency="EGP"

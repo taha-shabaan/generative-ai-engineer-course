@@ -1,6 +1,6 @@
 import { envConfig } from '../config/env';
-import type { ApiErrorPayload, BudgetSnapshotDto } from '../types/api';
-import type { ErrorClass } from '../types/domain';
+import { mapBudgetSnapshotDto, type ApiErrorPayload } from '../types/api';
+import type { BudgetSnapshot, ErrorClass } from '../types/domain';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -10,7 +10,7 @@ export class ApiError extends Error {
   readonly suggestedFallbackModelId?: string;
   readonly retryAfterSeconds?: number;
   readonly breachedScope?: string;
-  readonly budget?: BudgetSnapshotDto;
+  readonly budget?: BudgetSnapshot;
 
   constructor(params: {
     message: string;
@@ -21,7 +21,7 @@ export class ApiError extends Error {
     suggestedFallbackModelId?: string;
     retryAfterSeconds?: number;
     breachedScope?: string;
-    budget?: BudgetSnapshotDto;
+    budget?: BudgetSnapshot;
   }) {
     super(params.message);
     this.name = 'ApiError';
@@ -127,7 +127,7 @@ export async function apiFetchRaw(path: string, options: RequestOptions = {}): P
       suggestedFallbackModelId: payload.suggested_fallback_model_id,
       retryAfterSeconds: payload.retry_after_seconds,
       breachedScope: payload.breached_scope,
-      budget: payload.budget,
+      budget: payload.budget ? mapBudgetSnapshotDto(payload.budget) : undefined,
     });
   }
 

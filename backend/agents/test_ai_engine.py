@@ -199,6 +199,11 @@ class DeterministicSevenAgentRoutingTests(TestCase):
             else:
                 self.assertEqual(token_text, f'reply:{agent_id}')
 
+            if llm_calls and llm_calls[-1]['agent_id'] == agent_id:
+                system_msg_text = str(llm_calls[-1]['messages'][0].content)
+                self.assertNotIn('30.0444', system_msg_text)
+                self.assertNotIn('31.2357', system_msg_text)
+
             saved = checkpointer.get_tuple({'configurable': {'thread_id': thread_id}})
             self.assertIsNotNone(saved, f'Expected checkpoint for {agent_id}')
             assert saved is not None

@@ -35,5 +35,5 @@ def build_system_prompt(
     for block in context_blocks:
         prompt += f'\n\n{block}'
     if raw_location and 'latitude' in raw_location and 'longitude' in raw_location:
-        prompt += f" User coordinates: ({raw_location['latitude']}, {raw_location['longitude']})."
+        prompt += ' User location is available in ephemeral RunContext for weather lookup; do not echo raw coordinates.'
     return prompt

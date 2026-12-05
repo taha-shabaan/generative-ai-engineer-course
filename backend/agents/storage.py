@@ -211,3 +211,28 @@ def get_media_storage() -> MediaStorageAdapter:
             presigned_ttl_seconds=int(getattr(settings, 'S3_PRESIGNED_TTL_SECONDS', 900) or 900),
         )
     return _fallback_memory_storage
+
+
+def collect_s3_targets(
+    *,
+    attachments: Sequence[Any] = (),
+    rag_documents: Sequence[Any] = (),
+    turns: Sequence[Any] = (),
+) -> list[str]:
+    """Collect canonical S3 keys/URIs from Attachments, RagDocuments, and Turn artifacts."""
+    targets: list[str] = []
+    for att in attachments:
+        key_or_uri = getattr(att, 's3_uri', '') or getattr(att, 's3_key', '')
+        if key_or_uri:
+            targets.append(key_or_uri)
+    for doc in rag_documents:
+        key_or_uri = getattr(doc, 's3_uri', '') or getattr(doc, 's3_key', '')
+        if key_or_uri:
+            targets.append(key_or_uri)
+    for turn in turns:
+        for artifact in (getattr(turn, 'artifacts', None) or []):
+            if isinstance(artifact, dict):
+                key_or_uri = artifact.get('s3_uri') or artifact.get('s3_key')
+                if key_or_uri:
+                    targets.append(str(key_or_uri))
+    return targets

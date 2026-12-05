@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import sys
 import uuid
 from typing import Any
 
+import redis
 import sentry_sdk
 import structlog
 
@@ -62,6 +64,10 @@ _URL_CREDS_RE = re.compile(
 )
 _BEARER_RE = re.compile(r'\bBearer\s+[A-Za-z0-9\-._~+/]+=*', re.IGNORECASE)
 _API_TOKEN_RE = re.compile(r'\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,})')
+_GPS_STRING_RE = re.compile(
+    r'\b(lat(?:itude)?|lon(?:gitude)?|lng|gps(?:_coordinates)?)\s*[:=]\s*[-+]?\d+(?:\.\d+)?',
+    re.IGNORECASE,
+)
 
 
 def _is_sensitive_key(key: str) -> bool:
@@ -75,6 +81,7 @@ def _sanitize_string(value: str) -> str:
     sanitized = _URL_CREDS_RE.sub(rf'\1{REDACTED}\3', value)
     sanitized = _BEARER_RE.sub(f'Bearer {REDACTED}', sanitized)
     sanitized = _API_TOKEN_RE.sub(REDACTED, sanitized)
+    sanitized = _GPS_STRING_RE.sub(rf'\1={REDACTED}', sanitized)
     return sanitized
 
 
@@ -179,6 +186,45 @@ def init_sentry(*, dsn: str, environment: str) -> bool:
         send_default_pii=False,
     )
     return True
+
+
+def configure_langsmith(*, tracing_enabled: bool, api_key: str, project: str) -> bool:
+    """Configure LangSmith tracing environment variables when tracing is enabled and key is set."""
+    cleaned_key = api_key.strip()
+    if not tracing_enabled or not cleaned_key:
+        os.environ.setdefault('LANGSMITH_TRACING', 'false')
+        return False
+    os.environ['LANGSMITH_TRACING'] = 'true'
+    os.environ['LANGCHAIN_TRACING_V2'] = 'true'
+    os.environ['LANGSMITH_API_KEY'] = cleaned_key
+    os.environ['LANGSMITH_PROJECT'] = project.strip() or 'ai-hub'
+    return True
+
+
+def check_postgres_health() -> dict[str, str]:
+    """Run a lightweight PostgreSQL readiness probe with sanitized error reporting."""
+    from django.db import connection
+
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT 1')
+            cursor.fetchone()
+        return {'status': 'ok'}
+    except Exception as exc:
+        return {'status': 'error', 'detail': str(sanitize_payload(str(exc)))}
+
+
+def check_redis_health(redis_url: str) -> dict[str, str]:
+    """Run a lightweight Redis readiness probe with sanitized error reporting."""
+    cleaned = redis_url.strip()
+    if not cleaned:
+        return {'status': 'error', 'detail': 'ENV_REDIS_URL is not configured'}
+    try:
+        client = redis.from_url(cleaned, socket_connect_timeout=2, socket_timeout=2)
+        client.ping()
+        return {'status': 'ok'}
+    except Exception as exc:
+        return {'status': 'error', 'detail': str(sanitize_payload(str(exc)))}
 
 
 class CorrelationContextMiddleware:

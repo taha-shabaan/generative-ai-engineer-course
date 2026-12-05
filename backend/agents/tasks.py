@@ -74,7 +74,6 @@ def process_rag_document_task(
             update_fields=['pages', 'chunks', 'content_chunks', 'vector_store', 'status']
         )
 
-        presigned_url = storage.generate_presigned_url(doc.s3_uri or doc.s3_key)
         latency_ms = max(1, int((time.monotonic() - start_ts) * 1000))
         result_pointers = {
             'rag_document_id': str(doc.id),
@@ -85,7 +84,6 @@ def process_rag_document_task(
             'status': doc.status,
             's3_key': doc.s3_key,
             's3_uri': doc.s3_uri,
-            'url': presigned_url,
         }
         run.status = Run.STATUS_SUCCEEDED
         run.latency_ms = latency_ms
@@ -187,10 +185,10 @@ def send_bulk_email_report_task(
                 try:
                     send_gmail_message(
                         access_token=access_token,
-                        to_email=recipient,
+                        to=recipient,
                         subject=subject,
                         body_text=body,
-                        http_request=default_workspace_http_request,
+                        http_requester=default_workspace_http_request,
                     )
                     sent_recipients.append(recipient)
                 except Exception as exc:
@@ -355,20 +353,11 @@ def cleanup_expired_guest_sandboxes(*, ttl_days: int = 14) -> dict[str, int]:
         threads = list(Thread.objects.filter(owner_id__in=user_ids).prefetch_related('turns'))
         thread_ids = [str(t.thread_id) for t in threads]
 
-        s3_targets: list[str] = []
-        for att in Attachment.objects.filter(owner_id__in=user_ids):
-            if att.s3_uri or att.s3_key:
-                s3_targets.append(att.s3_uri or att.s3_key)
-        for doc in RagDocument.objects.filter(owner_id__in=user_ids):
-            if doc.s3_uri or doc.s3_key:
-                s3_targets.append(doc.s3_uri or doc.s3_key)
-        for thread in threads:
-            for turn in thread.turns.all():
-                for artifact in (turn.artifacts or []):
-                    if isinstance(artifact, dict):
-                        key_or_uri = artifact.get('s3_uri') or artifact.get('s3_key')
-                        if key_or_uri:
-                            s3_targets.append(str(key_or_uri))
+        s3_targets = media_storage.collect_s3_targets(
+            attachments=Attachment.objects.filter(owner_id__in=user_ids),
+            rag_documents=RagDocument.objects.filter(owner_id__in=user_ids),
+            turns=[turn for thread in threads for turn in thread.turns.all()],
+        )
 
         with transaction.atomic():
             if thread_ids:

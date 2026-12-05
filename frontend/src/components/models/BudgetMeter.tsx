@@ -1,9 +1,9 @@
 import type { HubThemeTokens } from '../../styles/themes';
-import type { BudgetSnapshotDto } from '../../types/api';
+import type { BudgetSnapshot } from '../../types/domain';
 
 interface BudgetMeterProps {
   theme: HubThemeTokens;
-  budget: BudgetSnapshotDto | null;
+  budget: BudgetSnapshot | null;
   selectedCurrency: string;
   onSelectCurrency: (currency: string) => void;
 }
@@ -14,17 +14,17 @@ export function BudgetMeter({
   selectedCurrency,
   onSelectCurrency,
 }: BudgetMeterProps) {
-  if (!budget || !budget.user_daily || !Array.isArray(budget.enabled_currencies)) {
+  if (!budget || !budget.userDaily || !Array.isArray(budget.enabledCurrencies)) {
     return null;
   }
 
-  const currencies = budget.enabled_currencies.length > 0 ? budget.enabled_currencies : ['USD', 'EGP'];
+  const currencies = budget.enabledCurrencies.length > 0 ? budget.enabledCurrencies : ['USD', 'EGP'];
   const activeCode = currencies.includes(selectedCurrency) ? selectedCurrency : 'USD';
-  const daily = budget.user_daily;
+  const daily = budget.userDaily;
   const activeDisplay = daily.currencies[activeCode];
   const egpDisplay = daily.currencies.EGP;
 
-  const percent = Math.min(100, Math.max(0, daily.percent_used));
+  const percent = Math.min(100, Math.max(0, daily.percentUsed));
   const barColor = daily.exceeded
     ? 'bg-rose-500'
     : percent >= 80
@@ -32,8 +32,8 @@ export function BudgetMeter({
       : 'bg-emerald-500';
 
   const primaryLabel = activeDisplay
-    ? `${activeDisplay.formatted_spent} / ${activeDisplay.formatted_cap}`
-    : `$${daily.spent_usd.toFixed(2)} / $${daily.cap_usd.toFixed(2)}`;
+    ? `${activeDisplay.formattedSpent} / ${activeDisplay.formattedCap}`
+    : `$${daily.spentUsd.toFixed(2)} / $${daily.capUsd.toFixed(2)}`;
 
   const secondaryCode = activeCode === 'USD' ? (egpDisplay ? 'EGP' : null) : 'USD';
   const secondaryDisplay = secondaryCode ? daily.currencies[secondaryCode] : undefined;
@@ -65,7 +65,7 @@ export function BudgetMeter({
         <span className="font-mono font-semibold">{primaryLabel}</span>
         {secondaryDisplay && (
           <span className={`font-mono text-[10px] ${theme.mutedText}`}>
-            ≈ {secondaryDisplay.formatted_spent}
+            ≈ {secondaryDisplay.formattedSpent}
           </span>
         )}
       </div>
@@ -77,8 +77,8 @@ export function BudgetMeter({
       <div className={`mt-1 flex items-center justify-between text-[10px] ${theme.mutedText}`}>
         <span>
           Monthly:{' '}
-          {budget.user_monthly.currencies[activeCode]?.formatted_spent ??
-            `$${budget.user_monthly.spent_usd.toFixed(2)}`}
+          {budget.userMonthly.currencies[activeCode]?.formattedSpent ??
+            `$${budget.userMonthly.spentUsd.toFixed(2)}`}
         </span>
         <span>Ollama: $0.00</span>
       </div>

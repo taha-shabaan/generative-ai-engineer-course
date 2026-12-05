@@ -1,6 +1,8 @@
-import type { BudgetSnapshotDto } from '../types/api';
+import { mapBudgetSnapshotDto, type BudgetSnapshotDto } from '../types/api';
+import type { BudgetSnapshot } from '../types/domain';
 import { apiRequest } from './client';
 
-export function fetchBudgetSnapshot(): Promise<BudgetSnapshotDto> {
-  return apiRequest<BudgetSnapshotDto>('/api/budget');
+export async function fetchBudgetSnapshot(): Promise<BudgetSnapshot> {
+  const dto = await apiRequest<BudgetSnapshotDto>('/api/budget');
+  return mapBudgetSnapshotDto(dto);
 }

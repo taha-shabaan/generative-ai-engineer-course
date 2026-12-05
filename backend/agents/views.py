@@ -4,27 +4,33 @@ import time
 import uuid
 
 from django.conf import settings
-from django.db import connection, transaction
 from django.db.models import Q
 from django.http import StreamingHttpResponse
-import redis
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from agents import multimodal
-from agents import storage as media_storage
 from agents.budget import (
-    BudgetExceededError,
-    build_budget_exceeded_payload,
     build_budget_snapshot,
-    check_and_reserve_budget,
-    find_ollama_fallback,
-    settle_budget_spend,
 )
-from agents.models import Attachment, HubUser, RagDocument, Run, Thread, Turn, WorkspaceSheet, purge_langgraph_checkpoints
-from agents.observability import sanitize_payload
+from agents.models import Attachment, HubUser, RagDocument, Run, Thread, Turn
+from agents.observability import (
+    check_postgres_health,
+    check_redis_health,
+    sanitize_payload,
+)
+from agents.view_services import (
+    delete_thread_with_media,
+    enqueue_bulk_email_report,
+    enqueue_rag_ingest,
+    get_sheets_workspace_payload,
+    sanitize_sheet_rows,
+    save_sheets_workspace_payload,
+    serialize_run,
+    transcribe_and_store_voice,
+)
 
 from agents.identity import (
     GuestQuotaExceededError,
@@ -41,9 +47,7 @@ from agents.identity import (
 )
 from agents.llm_factory import stream_chat_completion
 from agents.model_catalog import get_models_catalog
-from agents.turn_runner import TurnRunner, TurnValidationError
-from agents.tasks import process_rag_document_task, send_bulk_email_report_task
-from agents.vector_store import extract_document_chunks, get_vector_store
+from agents.turn_runner import TurnRunner, TurnValidationError, serialize_turn
 from agents.workspace_oauth import (
     WorkspaceOAuthError,
     build_workspace_connect_url,
@@ -52,19 +56,7 @@ from agents.workspace_oauth import (
     resolve_workspace_access_token,
     revoke_workspace_tokens,
 )
-from ai_engine.workspace import (
-    append_google_sheet_row,
-    default_workspace_http_request as workspace_http_request,
-    read_google_sheet,
-    write_google_sheet_rows,
-)
-from agents.models import (
-    HubUser,
-    Thread,
-    Turn,
-    WorkspaceSheet,
-    purge_langgraph_checkpoints,
-)
+from ai_engine.workspace import default_workspace_http_request as workspace_http_request
 
 _DEFAULT_SANDBOX_SHEET_ROWS = [
     {
@@ -140,26 +132,8 @@ def _error_response(
 
 
 def _serialize_turn(turn: Turn) -> dict:
-    payload = {
-        'id': str(turn.id),
-        'role': turn.role,
-        'content': turn.content,
-        'created_at': turn.created_at.isoformat(),
-    }
-    if turn.model_profile_id:
-        payload['model_id'] = turn.model_profile_id
-    if turn.model_name:
-        payload['model_name'] = turn.model_name
-    if turn.model_tier:
-        payload['model_tier'] = turn.model_tier
-    if turn.latency_ms is not None:
-        payload['latency_ms'] = turn.latency_ms
-    if turn.artifacts:
-        payload['artifacts'] = [
-            multimodal.hydrate_artifact_media(item) if isinstance(item, dict) else item
-            for item in turn.artifacts
-        ]
-    return payload
+    payload = serialize_turn(turn)
+    return {k: v for k, v in payload.items() if v is not None and (k != 'artifacts' or v)}
 
 
 def _serialize_thread(thread: Thread, include_turns: bool = True) -> dict:
@@ -573,29 +547,7 @@ class ThreadDetailView(APIView):
                 signed_cookie=signed_cookie,
             )
 
-        tid = str(thread.thread_id)
-        s3_targets: list[str] = []
-        for att in Attachment.objects.filter(thread=thread):
-            if att.s3_uri or att.s3_key:
-                s3_targets.append(att.s3_uri or att.s3_key)
-        for doc in RagDocument.objects.filter(thread=thread):
-            if doc.s3_uri or doc.s3_key:
-                s3_targets.append(doc.s3_uri or doc.s3_key)
-        for turn in thread.turns.all():
-            for artifact in (turn.artifacts or []):
-                if isinstance(artifact, dict):
-                    key_or_uri = artifact.get('s3_uri') or artifact.get('s3_key')
-                    if key_or_uri:
-                        s3_targets.append(str(key_or_uri))
-
-        with transaction.atomic():
-            Attachment.objects.filter(thread=thread).delete()
-            RagDocument.objects.filter(thread=thread).delete()
-            thread.delete()
-            purge_langgraph_checkpoints([tid])
-
-        if s3_targets:
-            media_storage.get_media_storage().delete_objects(s3_targets)
+        delete_thread_with_media(thread)
 
         return _json_response(
             status=204,
@@ -719,7 +671,7 @@ class UploadView(APIView):
                 signed_cookie=signed_cookie,
             )
 
-        dto = multimodal.store_uploaded_image(
+        dto = multimodal.store_uploaded_attachment(
             filename=uploaded.name or 'upload.png',
             mime_type=mime_type,
             raw_bytes=raw_bytes,
@@ -765,95 +717,23 @@ class VoiceTranscribeView(APIView):
 
         mime_type = (audio_file.content_type or 'audio/webm').split(';')[0].strip().lower()
         audio_filename = audio_file.name or 'voice-input.webm'
-        try:
-            reserved_usd = check_and_reserve_budget(user_id=str(hub_user.id))
-        except BudgetExceededError as exc:
-            ollama_fallback = find_ollama_fallback(get_models_catalog())
-            return _error_response(
-                **build_budget_exceeded_payload(
-                    exc,
-                    suggested_fallback_model_id=ollama_fallback,
-                ),
-                correlation_id=correlation_id,
-                signed_cookie=signed_cookie,
-            )
-
-        try:
-            result = multimodal.transcribe_audio(
-                audio_bytes=raw_bytes,
-                filename=audio_filename,
-                mime_type=mime_type,
-            )
-            settle_budget_spend(
-                user_id=str(hub_user.id),
-                reserved_usd=reserved_usd,
-                actual_usd=result.get('cost_usd', reserved_usd),
-            )
-        except multimodal.SttUnavailableError as exc:
-            settle_budget_spend(user_id=str(hub_user.id), reserved_usd=reserved_usd, actual_usd=0)
-            return _error_response(
-                code='STT_UNAVAILABLE',
-                message=str(exc),
-                status=503,
-                correlation_id=correlation_id,
-                signed_cookie=signed_cookie,
-                error_class='degraded',
-            )
-        except Exception as exc:
-            settle_budget_spend(user_id=str(hub_user.id), reserved_usd=reserved_usd, actual_usd=0)
-            return _error_response(
-                code='STT_PROVIDER_ERROR',
-                message=str(exc) or 'Speech-to-text transcription failed.',
-                status=502,
-                correlation_id=correlation_id,
-                signed_cookie=signed_cookie,
-                error_class='transient',
-            )
-
-        audio_dto = multimodal.store_uploaded_image(
+        enriched_result, error_payload = transcribe_and_store_voice(
+            hub_user=hub_user,
+            raw_bytes=raw_bytes,
             filename=audio_filename,
             mime_type=mime_type,
-            raw_bytes=raw_bytes,
-            owner=hub_user,
-            kind=Attachment.KIND_AUDIO,
         )
-        enriched_result = {
-            **result,
-            'attachment_id': audio_dto['id'],
-            's3_key': audio_dto['s3_key'],
-            's3_uri': audio_dto['s3_uri'],
-            'url': audio_dto['url'],
-        }
+        if error_payload is not None:
+            return _error_response(
+                **error_payload,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
 
         response = Response(enriched_result, status=200)
         response['X-Correlation-ID'] = correlation_id
         attach_visitor_cookie(response, signed_cookie)
         return response
-
-
-def _sanitize_sheet_rows(raw_rows: object) -> list[dict] | None:
-    if not isinstance(raw_rows, list):
-        return None
-    cleaned: list[dict] = []
-    for idx, item in enumerate(raw_rows, start=1):
-        if not isinstance(item, dict):
-            return None
-        row_id = item.get('id', idx)
-        if not isinstance(row_id, int):
-            row_id = idx
-        status = item.get('status', 'Active')
-        if status not in ('Active', 'Review'):
-            status = 'Active'
-        cleaned.append(
-            {
-                'id': row_id,
-                'service': str(item.get('service', '')).strip(),
-                'category': str(item.get('category', 'General')).strip() or 'General',
-                'monthly': str(item.get('monthly', '$0')).strip() or '$0',
-                'status': status,
-            }
-        )
-    return cleaned
 
 
 class SheetsWorkspaceView(APIView):
@@ -862,69 +742,17 @@ class SheetsWorkspaceView(APIView):
     authentication_classes = []
     permission_classes = []
 
-    def _get_or_init_sandbox_sheet(self, hub_user: HubUser) -> WorkspaceSheet:
-        sheet, created = WorkspaceSheet.objects.get_or_create(
-            owner=hub_user,
-            defaults={
-                'sheet_name': 'Q4_AI_Hub_Tracker',
-                'rows': list(_DEFAULT_SANDBOX_SHEET_ROWS),
-            },
-        )
-        if not created and not sheet.rows:
-            sheet.rows = list(_DEFAULT_SANDBOX_SHEET_ROWS)
-            sheet.save(update_fields=['rows', 'updated_at'])
-        return sheet
-
-    def _serialize(
-        self,
-        sheet: WorkspaceSheet,
-        hub_user: HubUser,
-        *,
-        sheet_name: str | None = None,
-        rows: list[dict] | None = None,
-        spreadsheet_id: str | None = None,
-    ) -> dict:
-        mode = 'oauth' if get_workspace_status(hub_user)['connected'] else 'sandbox'
-        payload: dict = {
-            'sheet_name': sheet_name or sheet.sheet_name,
-            'mode': mode,
-            'rows': rows if rows is not None else sheet.rows,
-            'updated_at': sheet.updated_at.isoformat(),
-        }
-        if spreadsheet_id:
-            payload['spreadsheet_id'] = spreadsheet_id
-        return payload
-
     def get(self, request):
         correlation_id = _correlation_id_from(request)
         hub_user, signed_cookie = resolve_or_create_visitor(request)
-        sheet = self._get_or_init_sandbox_sheet(hub_user)
-        token = resolve_workspace_access_token(hub_user)
         requested_id = str(request.query_params.get('spreadsheet_id') or '').strip() or None
-        if token:
-            try:
-                live = read_google_sheet(
-                    token,
-                    spreadsheet_id=requested_id,
-                    http_requester=workspace_http_request,
-                )
-                return _json_response(
-                    self._serialize(
-                        sheet,
-                        hub_user,
-                        sheet_name=live['sheet_name'],
-                        rows=live['rows'],
-                        spreadsheet_id=live.get('spreadsheet_id'),
-                    ),
-                    status=200,
-                    correlation_id=correlation_id,
-                    signed_cookie=signed_cookie,
-                )
-            except Exception:
-                pass
-
+        payload = get_sheets_workspace_payload(
+            hub_user,
+            spreadsheet_id=requested_id,
+            http_requester=workspace_http_request,
+        )
         return _json_response(
-            self._serialize(sheet, hub_user),
+            payload,
             status=200,
             correlation_id=correlation_id,
             signed_cookie=signed_cookie,
@@ -934,7 +762,7 @@ class SheetsWorkspaceView(APIView):
         correlation_id = _correlation_id_from(request)
         hub_user, signed_cookie = resolve_or_create_visitor(request)
         data = request.data if isinstance(request.data, dict) else {}
-        cleaned_rows = _sanitize_sheet_rows(data.get('rows'))
+        cleaned_rows = sanitize_sheet_rows(data.get('rows'))
         if cleaned_rows is None:
             return _error_response(
                 code='INVALID_SHEET_ROWS',
@@ -946,31 +774,15 @@ class SheetsWorkspaceView(APIView):
 
         sheet_name = str(data.get('sheet_name') or 'Q4_AI_Hub_Tracker').strip()[:150] or 'Q4_AI_Hub_Tracker'
         spreadsheet_id = str(data.get('spreadsheet_id') or '').strip() or None
-        token = resolve_workspace_access_token(hub_user)
-        if token:
-            try:
-                if not spreadsheet_id:
-                    live = read_google_sheet(token, http_requester=workspace_http_request)
-                    spreadsheet_id = live.get('spreadsheet_id')
-                if spreadsheet_id:
-                    write_google_sheet_rows(
-                        token,
-                        spreadsheet_id,
-                        cleaned_rows,
-                        http_requester=workspace_http_request,
-                    )
-            except Exception:
-                pass
-
-        sheet, _ = WorkspaceSheet.objects.update_or_create(
-            owner=hub_user,
-            defaults={
-                'sheet_name': sheet_name,
-                'rows': cleaned_rows,
-            },
+        payload = save_sheets_workspace_payload(
+            hub_user,
+            cleaned_rows=cleaned_rows,
+            sheet_name=sheet_name,
+            spreadsheet_id=spreadsheet_id,
+            http_requester=workspace_http_request,
         )
         return _json_response(
-            self._serialize(sheet, hub_user, spreadsheet_id=spreadsheet_id),
+            payload,
             status=200,
             correlation_id=correlation_id,
             signed_cookie=signed_cookie,
@@ -1204,121 +1016,20 @@ class RagUploadView(APIView):
         raw_pdf_bytes = uploaded_file.read()
         size_label = _format_file_size(int(getattr(uploaded_file, 'size', 0) or len(raw_pdf_bytes)))
         requested_store = str(request.data.get('vector_store') or '').strip() or None
-        store = get_vector_store(provider=requested_store)
-        doc = RagDocument.objects.create(
-            owner=hub_user,
-            name=filename[:255],
-            pages=1,
-            chunks=0,
-            size=size_label,
-            status=RagDocument.STATUS_INDEXING,
-            vector_store=store.provider_name[:32],
-            content_chunks=[],
-        )
-
-        stored_media = multimodal.store_rag_document(
-            doc=doc,
-            owner=hub_user,
+        accepted_payload = enqueue_rag_ingest(
+            hub_user=hub_user,
+            correlation_id=correlation_id,
             filename=filename,
-            raw_bytes=raw_pdf_bytes,
+            raw_pdf_bytes=raw_pdf_bytes,
+            size_label=size_label,
+            requested_store=requested_store,
         )
-        presigned_url = stored_media['url']
-
-        run = Run.objects.create(
-            id_correlation=correlation_id,
-            owner=hub_user,
-            agent_id='general',
-            run_kind=Run.KIND_RAG_INGEST,
-            status=Run.STATUS_QUEUED,
-            progress_metadata={'stage': 'queued', 'percent': 0},
-            result_pointers={
-                'rag_document_id': str(doc.id),
-                's3_key': doc.s3_key,
-                's3_uri': doc.s3_uri,
-            },
-        )
-        process_rag_document_task.delay(
-            run_id=str(run.run_id),
-            doc_id=str(doc.id),
-            vector_store_provider=requested_store,
-        )
-
         return _json_response(
-            {
-                'run_id': str(run.run_id),
-                'id_correlation': correlation_id,
-                'status': run.status,
-                'run_kind': run.run_kind,
-                'poll_url': f'/api/runs/{run.run_id}',
-                'document': {
-                    'id': str(doc.id),
-                    'name': doc.name,
-                    'pages': doc.pages,
-                    'chunks': doc.chunks,
-                    'size': doc.size,
-                    'status': doc.status,
-                    's3_key': doc.s3_key,
-                    's3_uri': doc.s3_uri,
-                    'url': presigned_url,
-                },
-            },
+            accepted_payload,
             status=202,
             correlation_id=correlation_id,
             signed_cookie=signed_cookie,
         )
-
-
-def _check_postgres_health() -> dict[str, str]:
-    try:
-        with connection.cursor() as cursor:
-            cursor.execute('SELECT 1')
-            cursor.fetchone()
-        return {'status': 'ok'}
-    except Exception as exc:
-        return {'status': 'error', 'detail': str(sanitize_payload(str(exc)))}
-
-
-def _check_redis_health() -> dict[str, str]:
-    redis_url = str(getattr(settings, 'REDIS_URL', '') or '').strip()
-    if not redis_url:
-        return {'status': 'error', 'detail': 'ENV_REDIS_URL is not configured'}
-    try:
-        client = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
-        client.ping()
-        return {'status': 'ok'}
-    except Exception as exc:
-        return {'status': 'error', 'detail': str(sanitize_payload(str(exc)))}
-
-
-def _serialize_run(run: Run) -> dict:
-    error_payload = None
-    if run.error_class or run.error_code or run.error_message:
-        error_payload = {
-            'code': run.error_code or 'RUN_FAILED',
-            'message': run.error_message or 'Run failed.',
-            'error_class': run.error_class or Run.ERROR_PERMANENT,
-        }
-    return {
-        'run_id': str(run.run_id),
-        'id_correlation': run.id_correlation,
-        'run_kind': run.run_kind,
-        'status': run.status,
-        'agent_id': run.agent_id,
-        'model_id': run.model_id,
-        'thread_id': str(run.thread_id) if run.thread_id else None,
-        'turn_id': str(run.turn_id) if run.turn_id else None,
-        'input_tokens': run.input_tokens,
-        'output_tokens': run.output_tokens,
-        'total_tokens': run.total_tokens,
-        'cost_usd': str(run.cost_usd),
-        'latency_ms': run.latency_ms,
-        'progress': run.progress_metadata or {},
-        'result': run.result_pointers or {},
-        'error': error_payload,
-        'created_at': run.created_at.isoformat(),
-        'started_at': run.started_at.isoformat() if run.started_at else None,
-        'completed_at': run.completed_at.isoformat() if run.completed_at else None,
-    }
 
 
 class BulkEmailReportView(APIView):
@@ -1350,28 +1061,15 @@ class BulkEmailReportView(APIView):
                 signed_cookie=signed_cookie,
             )
 
-        run = Run.objects.create(
-            id_correlation=correlation_id,
-            owner=hub_user,
-            agent_id=Thread.AGENT_EMAIL,
-            run_kind=Run.KIND_BULK_EMAIL,
-            status=Run.STATUS_QUEUED,
-            progress_metadata={'stage': 'queued', 'percent': 0, 'total': len(recipients)},
-        )
-        send_bulk_email_report_task.delay(
-            run_id=str(run.run_id),
+        accepted_payload = enqueue_bulk_email_report(
+            hub_user=hub_user,
+            correlation_id=correlation_id,
             recipients=recipients,
             subject=subject,
             body=body,
         )
         return _json_response(
-            {
-                'run_id': str(run.run_id),
-                'id_correlation': correlation_id,
-                'status': run.status,
-                'run_kind': run.run_kind,
-                'poll_url': f'/api/runs/{run.run_id}',
-            },
+            accepted_payload,
             status=202,
             correlation_id=correlation_id,
             signed_cookie=signed_cookie,
@@ -1397,7 +1095,7 @@ class RunDetailView(APIView):
                 signed_cookie=signed_cookie,
             )
         return _json_response(
-            _serialize_run(run),
+            serialize_run(run),
             status=200,
             correlation_id=correlation_id,
             signed_cookie=signed_cookie,
@@ -1431,8 +1129,8 @@ class HealthView(APIView):
 
     def get(self, request):
         correlation_id = _correlation_id_from(request)
-        pg_check = _check_postgres_health()
-        redis_check = _check_redis_health()
+        pg_check = check_postgres_health()
+        redis_check = check_redis_health(str(getattr(settings, 'REDIS_URL', '') or ''))
         all_ok = pg_check['status'] == 'ok' and redis_check['status'] == 'ok'
         return _json_response(
             {

@@ -9,6 +9,7 @@ djangorestframework
 django-cors-headers
 gunicorn
 uvicorn
+uvicorn-worker
 python-dotenv
 pydantic-settings
 whitenoise

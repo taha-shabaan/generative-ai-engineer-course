@@ -110,7 +110,9 @@ class ChatMultimodalInputsTests(APITestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn('Estimated 520 kcal.', body)
-        self.assertIn('30.0444, 31.2357', captured_messages[0].content)
+        self.assertIn('ephemeral RunContext', captured_messages[0].content)
+        self.assertNotIn('30.0444', captured_messages[0].content)
+        self.assertNotIn('31.2357', captured_messages[0].content)
         last_human = captured_messages[-1]
         self.assertIsInstance(last_human.content, list)
         self.assertEqual(last_human.content[0]['text'], 'Analyze this meal')

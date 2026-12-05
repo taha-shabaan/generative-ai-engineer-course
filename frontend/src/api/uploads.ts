@@ -1,11 +1,13 @@
 import { apiRequest } from './client';
 import { pollRunUntilSettled, type PollRunOptions } from './runs';
-import type {
-  RagUploadAcceptedDto,
-  RagUploadResponseDto,
-  UploadResponseDto,
-  VoiceTranscribeResponseDto,
+import {
+  mapRagDocDto,
+  type RagUploadAcceptedDto,
+  type RagUploadResponseDto,
+  type UploadResponseDto,
+  type VoiceTranscribeResponseDto,
 } from '../types/api';
+import type { RagDoc } from '../types/domain';
 
 export async function uploadAttachment(file: File): Promise<UploadResponseDto> {
   const formData = new FormData();
@@ -20,7 +22,7 @@ export async function uploadAttachment(file: File): Promise<UploadResponseDto> {
 export async function uploadRagDocument(
   file: File,
   pollOptions?: PollRunOptions,
-): Promise<RagUploadResponseDto> {
+): Promise<RagDoc> {
   const formData = new FormData();
   formData.append('file', file);
   const payload = await apiRequest<RagUploadResponseDto | RagUploadAcceptedDto>('/api/rag/upload', {
@@ -33,7 +35,7 @@ export async function uploadRagDocument(
   if ('run_id' in payload) {
     const settled = await pollRunUntilSettled(payload.run_id, pollOptions);
     const result = settled.result;
-    return {
+    return mapRagDocDto({
       id: String(result.rag_document_id ?? payload.document.id),
       name: String(result.name ?? payload.document.name),
       pages: Number(result.pages ?? payload.document.pages),
@@ -43,10 +45,10 @@ export async function uploadRagDocument(
       s3_key: typeof result.s3_key === 'string' ? result.s3_key : payload.document.s3_key,
       s3_uri: typeof result.s3_uri === 'string' ? result.s3_uri : payload.document.s3_uri,
       url: typeof result.url === 'string' ? result.url : payload.document.url,
-    };
+    });
   }
 
-  return payload;
+  return mapRagDocDto(payload);
 }
 
 export async function transcribeVoiceAudio(audioBlob: Blob): Promise<VoiceTranscribeResponseDto> {

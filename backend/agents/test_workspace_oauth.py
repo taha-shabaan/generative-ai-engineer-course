@@ -445,7 +445,7 @@ class RealGoogleWorkspaceOperationsTests(APITestCase):
         self.assertEqual(guest_resp.status_code, 200)
         self.assertEqual(guest_resp.json()['mode'], 'sandbox')
 
-        # Connected OAuth user -> GET / POST / PATCH / DELETE hit Google Sheets adapter
+        # Connected OAuth user -> GET / PUT hit Google Sheets adapter
         self._create_connected_oauth_user()
         sheet_state = {
             'values': [
@@ -458,10 +458,6 @@ class RealGoogleWorkspaceOperationsTests(APITestCase):
             self.assertEqual(token, 'ya29.ops-access-token')
             if 'drive/v3/files' in url:
                 return {'files': [{'id': 'sheet_live_1', 'name': 'Live_Ops_Sheet'}]}
-            if ':append' in url and method == 'POST':
-                for row_vals in (body or {}).get('values', []):
-                    sheet_state['values'].append([str(v) for v in row_vals])
-                return {'updates': {'updatedRows': 1}}
             if 'sheets.googleapis.com' in url and method == 'PUT':
                 sheet_state['values'] = [
                     [str(v) for v in row_vals] for row_vals in (body or {}).get('values', [])
@@ -478,22 +474,18 @@ class RealGoogleWorkspaceOperationsTests(APITestCase):
             self.assertEqual(get_resp.json()['sheet_name'], 'Live_Ops_Sheet')
             self.assertEqual(len(get_resp.json()['rows']), 1)
 
-            post_resp = self.client.post(
+            put_resp = self.client.put(
                 '/api/sheets',
-                {'row': {'id': 2, 'service': 'Groq', 'category': 'Cloud LLM', 'monthly': '$10', 'status': 'Active'}},
+                {
+                    'sheet_name': 'Live_Ops_Sheet',
+                    'spreadsheet_id': 'sheet_live_1',
+                    'rows': [
+                        {'id': 1, 'service': 'Gemini 2.5 Flash', 'category': 'Cloud LLM', 'monthly': '$18', 'status': 'Active'},
+                        {'id': 2, 'service': 'Groq', 'category': 'Cloud LLM', 'monthly': '$10', 'status': 'Review'},
+                    ],
+                },
                 format='json',
             )
-            self.assertEqual(post_resp.status_code, 201)
-            self.assertEqual(len(post_resp.json()['rows']), 2)
-
-            patch_resp = self.client.patch(
-                '/api/sheets',
-                {'row_id': '2', 'updates': {'status': 'Paused'}},
-                format='json',
-            )
-            self.assertEqual(patch_resp.status_code, 200)
-            self.assertEqual(patch_resp.json()['rows'][1]['status'], 'Paused')
-
-            del_resp = self.client.delete('/api/sheets?row_id=2')
-            self.assertEqual(del_resp.status_code, 200)
-            self.assertEqual(len(del_resp.json()['rows']), 1)
+            self.assertEqual(put_resp.status_code, 200)
+            self.assertEqual(len(put_resp.json()['rows']), 2)
+            self.assertEqual(put_resp.json()['rows'][1]['status'], 'Review')

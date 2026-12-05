@@ -50,6 +50,10 @@ class BaseBackendSettings(BaseSettings):
     ENV_SENTRY_DSN: str = ''
     SECRET_SENTRY_DSN: str = ''
     ENV_LOG_LEVEL: str = 'INFO'
+    ENV_LANGSMITH_TRACING: bool = False
+    ENV_LANGSMITH_PROJECT: str = 'ai-hub'
+    ENV_LANGSMITH_API_KEY: str = ''
+    SECRET_LANGSMITH_API_KEY: str = ''
 
     ENV_S3_BUCKET: str = ''
     ENV_S3_REGION: str = 'us-east-1'
@@ -105,6 +109,10 @@ class BaseBackendSettings(BaseSettings):
     @property
     def resolved_sentry_dsn(self) -> str:
         return _resolve_secret(self.SECRET_SENTRY_DSN, self.ENV_SENTRY_DSN)
+
+    @property
+    def resolved_langsmith_api_key(self) -> str:
+        return _resolve_secret(self.SECRET_LANGSMITH_API_KEY, self.ENV_LANGSMITH_API_KEY)
 
     @property
     def resolved_s3_access_key_id(self) -> str:
@@ -285,3 +293,55 @@ def build_postgres_database_config(
         'CONN_MAX_AGE': cfg.ENV_DB_CONN_MAX_AGE,
         'OPTIONS': options,
     }
+
+
+def apply_common_backend_settings(
+    namespace: dict[str, object],
+    cfg: BaseBackendSettings,
+    *,
+    base_rest_framework: dict[str, object],
+    is_test_run: bool = False,
+) -> None:
+    """Populate shared Django settings from a validated BaseBackendSettings instance."""
+    namespace.update(
+        {
+            'ENVIRONMENT': cfg.ENV_ENVIRONMENT,
+            'SECRET_KEY': cfg.resolved_secret_key,
+            'ALLOWED_HOSTS': cfg.allowed_hosts_list,
+            'CORS_ALLOWED_ORIGINS': cfg.cors_allowed_origins_list,
+            'CSRF_TRUSTED_ORIGINS': cfg.csrf_trusted_origins_list,
+            'SESSION_COOKIE_DOMAIN': cfg.cookie_domain,
+            'CSRF_COOKIE_DOMAIN': cfg.cookie_domain,
+            'REDIS_URL': cfg.ENV_REDIS_URL,
+            'SENTRY_DSN': cfg.resolved_sentry_dsn,
+            'LOG_LEVEL': cfg.ENV_LOG_LEVEL,
+            'LANGSMITH_TRACING': cfg.ENV_LANGSMITH_TRACING,
+            'LANGSMITH_PROJECT': cfg.ENV_LANGSMITH_PROJECT.strip() or 'ai-hub',
+            'LANGSMITH_API_KEY': cfg.resolved_langsmith_api_key,
+            'S3_BUCKET': cfg.ENV_S3_BUCKET.strip(),
+            'S3_REGION': cfg.ENV_S3_REGION.strip(),
+            'S3_ENDPOINT_URL': cfg.ENV_S3_ENDPOINT_URL,
+            'S3_ACCESS_KEY_ID': cfg.resolved_s3_access_key_id,
+            'S3_SECRET_ACCESS_KEY': cfg.resolved_s3_secret_access_key,
+            'S3_PRESIGNED_TTL_SECONDS': cfg.ENV_S3_PRESIGNED_TTL_SECONDS,
+            'S3_KEY_PREFIX': cfg.ENV_S3_KEY_PREFIX.strip('/'),
+            'BUDGET_USER_DAILY_USD': cfg.ENV_BUDGET_USER_DAILY_USD,
+            'BUDGET_USER_MONTHLY_USD': cfg.ENV_BUDGET_USER_MONTHLY_USD,
+            'BUDGET_GLOBAL_DAILY_USD': cfg.ENV_BUDGET_GLOBAL_DAILY_USD,
+            'BUDGET_GLOBAL_MONTHLY_USD': cfg.ENV_BUDGET_GLOBAL_MONTHLY_USD,
+            'BUDGET_ESTIMATED_TURN_USD': cfg.ENV_BUDGET_ESTIMATED_TURN_USD,
+            'FX_API_URL': cfg.ENV_FX_API_URL,
+            'FX_STATIC_RATES': cfg.fx_static_rates_map,
+            'FX_ENABLED_CURRENCIES': cfg.fx_enabled_currencies_list,
+            'REST_FRAMEWORK': {
+                **base_rest_framework,
+                'DEFAULT_THROTTLE_RATES': {
+                    'visitor_burst': cfg.ENV_THROTTLE_BURST_RATE,
+                    'visitor_sustained': cfg.ENV_THROTTLE_SUSTAINED_RATE,
+                },
+            },
+            'DATABASES': {
+                'default': build_postgres_database_config(cfg, is_test_run=is_test_run),
+            },
+        }
+    )
