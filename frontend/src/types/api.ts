@@ -163,6 +163,8 @@ export interface ThreadDto {
   owner_type: AuthMode;
   owner_id: string;
   is_pinned: boolean;
+  turn_count?: number;
+  last_message_preview?: string;
   created_at: string;
   updated_at: string;
   merged_from_visitor?: boolean;
@@ -344,6 +346,19 @@ export function mapModelProfileDto(dto: ModelProfileDto): ModelProfile {
 }
 
 export function mapThreadDto(dto: ThreadDto): ThreadRecord {
+  const hasTurns = Array.isArray(dto.turns);
+  const messages = (dto.turns ?? []).map((turn) => ({
+    id: turn.id,
+    role: turn.role,
+    content: turn.content,
+    timestamp: turn.created_at,
+    modelId: turn.model_id,
+    modelName: turn.model_name,
+    modelTier: turn.model_tier,
+    latencyMs: turn.latency_ms,
+    agentId: turn.agent_id,
+    artifacts: turn.artifacts?.map(mapArtifactDto),
+  }));
   return {
     id: dto.id,
     title: dto.title,
@@ -352,21 +367,13 @@ export function mapThreadDto(dto: ThreadDto): ThreadRecord {
     ownerType: dto.owner_type,
     ownerId: dto.owner_id,
     isPinned: dto.is_pinned,
+    turnCount: dto.turn_count ?? messages.length,
+    lastMessagePreview: dto.last_message_preview ?? '',
+    messagesLoaded: hasTurns,
     createdAt: dto.created_at,
     updatedAt: dto.updated_at,
     mergedFromVisitor: dto.merged_from_visitor,
-    messages: (dto.turns ?? []).map((turn) => ({
-      id: turn.id,
-      role: turn.role,
-      content: turn.content,
-      timestamp: turn.created_at,
-      modelId: turn.model_id,
-      modelName: turn.model_name,
-      modelTier: turn.model_tier,
-      latencyMs: turn.latency_ms,
-      agentId: turn.agent_id,
-      artifacts: turn.artifacts?.map(mapArtifactDto),
-    })),
+    messages,
   };
 }
 

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, apiRequest } from '../client';
 import { fetchModels } from '../models';
-import { fetchThreads } from '../threads';
+import { fetchThreadById, fetchThreads } from '../threads';
 
 describe('API client and typed adapters', () => {
   afterEach(() => {
@@ -161,5 +161,74 @@ describe('API client and typed adapters', () => {
     expect(threads[0].agentId).toBe('weather');
     expect(threads[0].messages[0].modelName).toBe('Gemini 2.5 Flash');
     expect(threads[0].messages[0].latencyMs).toBe(320);
+    expect(threads[0].messagesLoaded).toBe(true);
+    expect(threads[0].turnCount).toBe(1);
+    expect(threads[0].lastMessagePreview).toBe('');
+  });
+
+  it('maps lightweight Thread Summary DTOs without turns and hydrated fetchThreadById DTOs', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              threads: [
+                {
+                  id: 'thr_summary_1',
+                  title: 'Outbox Architecture',
+                  agent_id: 'coding',
+                  owner_type: 'public',
+                  owner_id: 'vis_1',
+                  is_pinned: true,
+                  turn_count: 4,
+                  last_message_preview: 'Persist events atomically.',
+                  created_at: '2026-12-01T10:00:00Z',
+                  updated_at: '2026-12-01T10:05:00Z',
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              id: 'thr_summary_1',
+              title: 'Outbox Architecture',
+              agent_id: 'coding',
+              owner_type: 'public',
+              owner_id: 'vis_1',
+              is_pinned: true,
+              turn_count: 4,
+              last_message_preview: 'Persist events atomically.',
+              created_at: '2026-12-01T10:00:00Z',
+              updated_at: '2026-12-01T10:05:00Z',
+              turns: [
+                {
+                  id: 'turn_1',
+                  role: 'user',
+                  content: 'Explain outbox',
+                  created_at: '2026-12-01T10:00:00Z',
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        ),
+    );
+
+    const summaries = await fetchThreads();
+    expect(summaries[0].turnCount).toBe(4);
+    expect(summaries[0].lastMessagePreview).toBe('Persist events atomically.');
+    expect(summaries[0].messagesLoaded).toBe(false);
+    expect(summaries[0].messages).toEqual([]);
+
+    const hydrated = await fetchThreadById('thr_summary_1');
+    expect(hydrated.turnCount).toBe(4);
+    expect(hydrated.lastMessagePreview).toBe('Persist events atomically.');
+    expect(hydrated.messagesLoaded).toBe(true);
+    expect(hydrated.messages).toHaveLength(1);
   });
 });
