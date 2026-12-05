@@ -15,6 +15,15 @@ from agents import multimodal
 from agents.budget import (
     build_budget_snapshot,
 )
+from agents.commands import (
+    CreateThreadCommand,
+    DeleteThreadCommand,
+    ImmutableAgentBindingError,
+    InvalidAgentError,
+    InvalidTitleError,
+    ThreadNotFoundError,
+    UpdateThreadCommand,
+)
 from agents.models import Attachment, HubUser, RagDocument, Run, Thread, Turn
 from agents.observability import (
     check_postgres_health,
@@ -22,7 +31,6 @@ from agents.observability import (
     sanitize_payload,
 )
 from agents.view_services import (
-    delete_thread_with_media,
     enqueue_bulk_email_report,
     enqueue_rag_ingest,
     get_sheets_workspace_payload,
@@ -47,10 +55,7 @@ from agents.identity import (
 )
 from agents.llm_factory import stream_chat_completion
 from agents.model_catalog import get_models_catalog
-from agents.queries.thread_summary import (
-    query_thread_summaries,
-    sync_thread_summary_header,
-)
+from agents.queries.thread_summary import query_thread_summaries
 from agents.turn_runner import TurnRunner, TurnValidationError, serialize_turn
 from agents.workspace_oauth import (
     WorkspaceOAuthError,
@@ -461,26 +466,23 @@ class ThreadListCreateView(APIView):
 
         data = request.data if isinstance(request.data, dict) else {}
         agent_id = data.get('agent_id', Thread.AGENT_GENERAL)
-        if agent_id not in VALID_AGENT_IDS:
+        raw_title = data.get('title')
+
+        try:
+            thread = CreateThreadCommand().execute(
+                owner=hub_user,
+                agent_id=agent_id,
+                title=raw_title,
+                id_correlation=correlation_id,
+            )
+        except InvalidAgentError as exc:
             return _error_response(
                 code='INVALID_AGENT_ID',
-                message=f'Unsupported agent_id: {agent_id}',
+                message=str(exc),
                 status=400,
                 correlation_id=correlation_id,
                 signed_cookie=signed_cookie,
             )
-
-        raw_title = data.get('title')
-        title = str(raw_title).strip() if raw_title is not None and str(raw_title).strip() else 'New chat'
-        is_title_custom = bool(raw_title is not None and str(raw_title).strip() and title != 'New chat')
-
-        thread = Thread.objects.create(
-            owner=hub_user,
-            agent_id=agent_id,
-            title=title[:255],
-            is_title_custom=is_title_custom,
-        )
-        sync_thread_summary_header(thread)
         return _json_response(
             _serialize_thread(thread),
             status=201,
@@ -526,8 +528,23 @@ class ThreadDetailView(APIView):
     def patch(self, request, thread_id):
         correlation_id = _correlation_id_from(request)
         hub_user, signed_cookie = resolve_or_create_visitor(request)
-        thread = self._get_owned_thread(hub_user, thread_id)
-        if thread is None:
+        data = request.data if isinstance(request.data, dict) else {}
+
+        command_kwargs: dict = {
+            'owner': hub_user,
+            'thread_id': thread_id,
+            'id_correlation': correlation_id,
+        }
+        if 'agent_id' in data:
+            command_kwargs['agent_id'] = data['agent_id']
+        if 'title' in data:
+            command_kwargs['title'] = data['title']
+        if 'is_pinned' in data:
+            command_kwargs['is_pinned'] = data['is_pinned']
+
+        try:
+            thread = UpdateThreadCommand().execute(**command_kwargs)
+        except ThreadNotFoundError:
             return _error_response(
                 code='THREAD_NOT_FOUND',
                 message='Thread not found.',
@@ -535,38 +552,23 @@ class ThreadDetailView(APIView):
                 correlation_id=correlation_id,
                 signed_cookie=signed_cookie,
             )
-
-        data = request.data if isinstance(request.data, dict) else {}
-        if 'agent_id' in data and data['agent_id'] != thread.agent_id:
+        except ImmutableAgentBindingError as exc:
             return _error_response(
                 code='IMMUTABLE_AGENT_BINDING',
-                message='A Thread cannot change its Specialized Agent after creation.',
+                message=str(exc),
+                status=400,
+                correlation_id=correlation_id,
+                signed_cookie=signed_cookie,
+            )
+        except InvalidTitleError as exc:
+            return _error_response(
+                code='INVALID_TITLE',
+                message=str(exc),
                 status=400,
                 correlation_id=correlation_id,
                 signed_cookie=signed_cookie,
             )
 
-        update_fields = ['updated_at']
-        if 'title' in data:
-            new_title = str(data['title']).strip()
-            if not new_title:
-                return _error_response(
-                    code='INVALID_TITLE',
-                    message='Thread title cannot be empty.',
-                    status=400,
-                    correlation_id=correlation_id,
-                    signed_cookie=signed_cookie,
-                )
-            thread.title = new_title[:255]
-            thread.is_title_custom = True
-            update_fields.extend(['title', 'is_title_custom'])
-
-        if 'is_pinned' in data:
-            thread.is_pinned = bool(data['is_pinned'])
-            update_fields.append('is_pinned')
-
-        thread.save(update_fields=update_fields)
-        sync_thread_summary_header(thread)
         return _json_response(
             _serialize_thread(thread),
             status=200,
@@ -577,8 +579,13 @@ class ThreadDetailView(APIView):
     def delete(self, request, thread_id):
         correlation_id = _correlation_id_from(request)
         hub_user, signed_cookie = resolve_or_create_visitor(request)
-        thread = self._get_owned_thread(hub_user, thread_id)
-        if thread is None:
+        try:
+            DeleteThreadCommand().execute(
+                owner=hub_user,
+                thread_id=thread_id,
+                id_correlation=correlation_id,
+            )
+        except ThreadNotFoundError:
             return _error_response(
                 code='THREAD_NOT_FOUND',
                 message='Thread not found.',
@@ -586,8 +593,6 @@ class ThreadDetailView(APIView):
                 correlation_id=correlation_id,
                 signed_cookie=signed_cookie,
             )
-
-        delete_thread_with_media(thread)
 
         return _json_response(
             status=204,
