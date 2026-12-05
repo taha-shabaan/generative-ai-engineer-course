@@ -91,6 +91,9 @@ export interface ThreadRecord {
   ownerType: AuthMode;
   ownerId: string;
   isPinned: boolean;
+  turnCount: number;
+  lastMessagePreview: string;
+  messagesLoaded: boolean;
   createdAt: string;
   updatedAt: string;
   mergedFromVisitor?: boolean;

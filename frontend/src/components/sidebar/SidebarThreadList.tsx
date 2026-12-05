@@ -176,7 +176,7 @@ export function SidebarThreadList({
                     {agent.number} {agent.shortName}
                   </span>
                   <span>·</span>
-                  <span>{thread.messages.length}t</span>
+                  <span>{Math.max(thread.turnCount, thread.messages.length)}t</span>
                   {thread.mergedFromVisitor && (
                     <span className="font-medium text-emerald-500">· Merged</span>
                   )}

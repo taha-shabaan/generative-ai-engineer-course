@@ -534,7 +534,15 @@ export function HubShell() {
             </div>
           )}
 
-          {activeThread && activeThread.messages.length > 0 ? (
+          {threadController.isThreadLoading ? (
+            <div
+              role="status"
+              aria-label="Loading conversation"
+              className="mx-auto flex h-full max-w-3xl items-center justify-center text-sm"
+            >
+              <span className={theme.mutedText}>Loading conversation...</span>
+            </div>
+          ) : activeThread && activeThread.messages.length > 0 ? (
             <ChatMessageList
               theme={theme}
               messages={activeThread.messages}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { streamChatTurn } from '../api/chat';
 import { ApiError } from '../api/client';
-import { deleteThread, fetchThreads, updateThread } from '../api/threads';
+import { deleteThread, fetchThreadById, fetchThreads, updateThread } from '../api/threads';
 import type { RuntimeGuardrailIssue } from '../components/models/GuardrailBanner';
 import { getAgentMeta, type SpecializedAgentMeta } from '../config/agents';
 import type { TurnDto, UploadResponseDto } from '../types/api';
@@ -17,6 +17,7 @@ import type {
 
 export interface ThreadsApiAdapter {
   fetchThreads: typeof fetchThreads;
+  fetchThreadById: typeof fetchThreadById;
   updateThread: typeof updateThread;
   deleteThread: typeof deleteThread;
 }
@@ -61,6 +62,7 @@ export interface ThreadTurnControllerState {
   runtimeGuardrail: RuntimeGuardrailIssue | null;
   setRuntimeGuardrail: React.Dispatch<React.SetStateAction<RuntimeGuardrailIssue | null>>;
   isStreaming: boolean;
+  isThreadLoading: boolean;
   activeThreadArtifacts: Artifact[];
   handleSelectThread: (threadId: string) => void;
   handleNewChat: () => void;
@@ -74,6 +76,7 @@ export interface ThreadTurnControllerState {
 
 const DEFAULT_THREADS_API: ThreadsApiAdapter = {
   fetchThreads,
+  fetchThreadById,
   updateThread,
   deleteThread,
 };
@@ -95,6 +98,28 @@ function mapTurnDtoToMessage(turn: TurnDto): ChatMessage {
     agentId: turn.agent_id,
     artifacts: turn.artifacts,
   };
+}
+
+function mergeUpdatedThread(prev: ThreadRecord, updated: ThreadRecord): ThreadRecord {
+  if (prev.messagesLoaded && !updated.messagesLoaded) {
+    return {
+      ...updated,
+      messages: prev.messages,
+      messagesLoaded: true,
+    };
+  }
+  return updated;
+}
+
+function mergeThreadSummaries(existing: ThreadRecord[], incoming: ThreadRecord[]): ThreadRecord[] {
+  if (existing.length === 0) {
+    return incoming;
+  }
+  const existingById = new Map(existing.map((thread) => [thread.id, thread]));
+  return incoming.map((item) => {
+    const prev = existingById.get(item.id);
+    return prev ? mergeUpdatedThread(prev, item) : item;
+  });
 }
 
 function rollbackOptimisticTurn(
@@ -151,10 +176,14 @@ export function useThreadTurnController(
   const [threadActionError, setThreadActionError] = useState<string | null>(null);
   const [runtimeGuardrail, setRuntimeGuardrail] = useState<RuntimeGuardrailIssue | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [isThreadLoading, setIsThreadLoading] = useState(false);
   const searchMountedRef = useRef(false);
+  const hydrationRequestIdRef = useRef(0);
 
   const activeThread = threads.find((thread) => thread.id === activeThreadId) ?? null;
-  const isAgentLocked = Boolean(activeThread && activeThread.messages.length > 0);
+  const isAgentLocked = Boolean(
+    activeThread && (activeThread.turnCount > 0 || activeThread.messages.length > 0),
+  );
   const currentAgent = getAgentMeta(activeThread ? activeThread.agentId : activeAgentId);
 
   useEffect(() => {
@@ -163,7 +192,7 @@ export function useThreadTurnController(
       .fetchThreads()
       .then((items) => {
         if (!cancelled) {
-          setThreads(items);
+          setThreads((prev) => mergeThreadSummaries(prev, items));
         }
       })
       .catch(() => {
@@ -186,7 +215,7 @@ export function useThreadTurnController(
         .fetchThreads(searchQuery)
         .then((items) => {
           if (!cancelled) {
-            setThreads(items);
+            setThreads((prev) => mergeThreadSummaries(prev, items));
             setThreadActionError(null);
           }
         })
@@ -204,15 +233,45 @@ export function useThreadTurnController(
   }, [searchQuery, threadsApi]);
 
   const handleSelectThread = (threadId: string) => {
+    const requestId = ++hydrationRequestIdRef.current;
     const selected = threads.find((thread) => thread.id === threadId);
     setActiveThreadId(threadId);
     if (selected) {
       setActiveAgentId(selected.agentId);
     }
     onThreadSelected?.();
+
+    if (!selected || selected.messagesLoaded) {
+      setIsThreadLoading(false);
+      return;
+    }
+
+    setIsThreadLoading(true);
+    void threadsApi
+      .fetchThreadById(threadId)
+      .then((hydrated) => {
+        if (hydrationRequestIdRef.current !== requestId) {
+          return;
+        }
+        setThreads((prev) =>
+          prev.map((thread) =>
+            thread.id === threadId ? { ...hydrated, messagesLoaded: true } : thread,
+          ),
+        );
+        setIsThreadLoading(false);
+      })
+      .catch((err) => {
+        if (hydrationRequestIdRef.current !== requestId) {
+          return;
+        }
+        setThreadActionError(err instanceof Error ? err.message : 'Unable to load thread');
+        setIsThreadLoading(false);
+      });
   };
 
   const handleNewChat = () => {
+    hydrationRequestIdRef.current += 1;
+    setIsThreadLoading(false);
     setActiveThreadId(null);
     setActiveAgentId('general');
     onNewChat?.();
@@ -222,6 +281,8 @@ export function useThreadTurnController(
     onAgentSelected?.();
     if (isAgentLocked && activeThread && agentId !== activeThread.agentId) {
       // Immutable agent binding: switching agents on a started thread opens a new thread
+      hydrationRequestIdRef.current += 1;
+      setIsThreadLoading(false);
       setActiveThreadId(null);
       setActiveAgentId(agentId);
       return;
@@ -242,7 +303,9 @@ export function useThreadTurnController(
 
     try {
       const updated = await threadsApi.updateThread(threadId, { is_pinned: nextPinned });
-      setThreads((prev) => prev.map((thread) => (thread.id === threadId ? updated : thread)));
+      setThreads((prev) =>
+        prev.map((thread) => (thread.id === threadId ? mergeUpdatedThread(thread, updated) : thread)),
+      );
     } catch (err) {
       setThreads(previous);
       setThreadActionError(err instanceof Error ? err.message : 'Failed to update pin status');
@@ -260,7 +323,9 @@ export function useThreadTurnController(
 
     try {
       const updated = await threadsApi.updateThread(threadId, { title: newTitle });
-      setThreads((prev) => prev.map((thread) => (thread.id === threadId ? updated : thread)));
+      setThreads((prev) =>
+        prev.map((thread) => (thread.id === threadId ? mergeUpdatedThread(thread, updated) : thread)),
+      );
     } catch (err) {
       setThreads(previous);
       setThreadActionError(err instanceof Error ? err.message : 'Failed to rename thread');
@@ -326,6 +391,9 @@ export function useThreadTurnController(
         ownerType: identity?.ownerType ?? 'public',
         ownerId: identity?.ownerId ?? 'public',
         isPinned: false,
+        turnCount: 2,
+        lastMessagePreview: effectiveMessage.slice(0, 140),
+        messagesLoaded: true,
         createdAt: nowIso,
         updatedAt: nowIso,
         messages: [userMessage, placeholderAssistant],
@@ -422,6 +490,9 @@ export function useThreadTurnController(
               if (thread.id !== currentThreadId && thread.id !== completedThreadId) {
                 return thread;
               }
+              const updatedMessages = thread.messages.map((msg) =>
+                msg.id === currentAssistantId ? completedMsg : msg,
+              );
               return {
                 ...thread,
                 id: completedThreadId,
@@ -429,10 +500,11 @@ export function useThreadTurnController(
                   event.refined_title && !thread.isTitleCustom
                     ? event.refined_title
                     : thread.title,
+                turnCount: updatedMessages.length,
+                lastMessagePreview: completedMsg.content.slice(0, 140),
+                messagesLoaded: true,
                 updatedAt: completedMsg.timestamp,
-                messages: thread.messages.map((msg) =>
-                  msg.id === currentAssistantId ? completedMsg : msg,
-                ),
+                messages: updatedMessages,
               };
             }),
           );
@@ -478,7 +550,7 @@ export function useThreadTurnController(
 
   const refreshThreads = useCallback(async () => {
     const items = await threadsApi.fetchThreads();
-    setThreads(items);
+    setThreads((prev) => mergeThreadSummaries(prev, items));
   }, [threadsApi]);
 
   return {
@@ -497,6 +569,7 @@ export function useThreadTurnController(
     runtimeGuardrail,
     setRuntimeGuardrail,
     isStreaming,
+    isThreadLoading,
     activeThreadArtifacts,
     handleSelectThread,
     handleNewChat,
