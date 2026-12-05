@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import uuid
+
 from django.core.management.base import BaseCommand, CommandError
-from django.db.models import Q
 from django.utils import timezone
 
-from agents.events.bus import consume_outbox_event
+from agents.events.bus import ConsumeStatus, consume_outbox_event, is_eager_event_bus
 from agents.models import DeadLetterEvent
 
 
@@ -17,7 +18,7 @@ class Command(BaseCommand):
         parser.add_argument(
             '--id',
             dest='dlq_id',
-            help='Replay a specific DeadLetterEvent UUID (or matching event_id).',
+            help='Replay a specific DeadLetterEvent UUID.',
         )
         parser.add_argument(
             '--consumer',
@@ -48,7 +49,11 @@ class Command(BaseCommand):
 
         queryset = DeadLetterEvent.objects.filter(status=DeadLetterEvent.STATUS_OPEN)
         if dlq_id:
-            queryset = queryset.filter(Q(id=dlq_id) | Q(event_id=dlq_id))
+            try:
+                parsed_dlq_id = uuid.UUID(dlq_id)
+            except ValueError as exc:
+                raise CommandError(f'Invalid --id UUID: {dlq_id}') from exc
+            queryset = queryset.filter(id=parsed_dlq_id)
         if consumer_name:
             queryset = queryset.filter(consumer_name=consumer_name)
         if event_type:
@@ -59,21 +64,34 @@ class Command(BaseCommand):
             self.stdout.write('No matching open DeadLetterEvent rows found.')
             return
 
+        from agents.tasks import consume_outbox_event_task
+
         replayed_count = 0
         failed_count = 0
+        eager_mode = is_eager_event_bus()
         for row in rows:
-            status = consume_outbox_event(
-                event_id=row.event_id,
-                consumer_name=row.consumer_name,
-                eager=True,
-            )
-            if status in ('processed', 'duplicate'):
+            if eager_mode:
+                status = consume_outbox_event(
+                    event_id=row.event_id,
+                    consumer_name=row.consumer_name,
+                    eager=True,
+                )
+                if status in (ConsumeStatus.PROCESSED, ConsumeStatus.DUPLICATE):
+                    row.status = DeadLetterEvent.STATUS_REPLAYED
+                    row.replayed_at = timezone.now()
+                    row.save(update_fields=['status', 'replayed_at'])
+                    replayed_count += 1
+                else:
+                    failed_count += 1
+            else:
+                consume_outbox_event_task.delay(
+                    event_id=str(row.event_id),
+                    consumer_name=row.consumer_name,
+                )
                 row.status = DeadLetterEvent.STATUS_REPLAYED
                 row.replayed_at = timezone.now()
                 row.save(update_fields=['status', 'replayed_at'])
                 replayed_count += 1
-            else:
-                failed_count += 1
 
         self.stdout.write(
             f'Replayed {replayed_count} DeadLetterEvent row(s); {failed_count} failed.'

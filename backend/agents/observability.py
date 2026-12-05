@@ -59,7 +59,7 @@ _SENSITIVE_KEY_SUBSTRINGS = (
 )
 
 _URL_CREDS_RE = re.compile(
-    r'\b((?:postgres|postgresql|redis|rediss)://[^:\s/@]+:)([^@\s]+)(@)',
+    r'\b((?:postgres|postgresql|redis|rediss|https?)://[^:\s/@]+:)([^@\s]+)(@)',
     re.IGNORECASE,
 )
 _BEARER_RE = re.compile(r'\bBearer\s+[A-Za-z0-9\-._~+/]+=*', re.IGNORECASE)

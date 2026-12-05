@@ -2,7 +2,7 @@ import uuid
 
 from django.contrib import admin
 from django.db import IntegrityError, transaction
-from django.test import RequestFactory, TestCase
+from django.test import RequestFactory, TestCase, TransactionTestCase
 
 from agents.models import DeadLetterEvent, OutboxEvent, ProcessedEvent
 
@@ -392,11 +392,17 @@ class FanOutIdempotencyAndDeadLetterTests(TestCase):
             payload={'thread_id': 'thr_retry', 'owner_id': 'usr_1', 's3_targets': ['b.png']},
         )
 
+        from unittest.mock import MagicMock, patch
+
         with temporary_consumer('agents.thread.deleted', 's3_cleanup', _flaky_handler):
+            scope_mock = MagicMock()
+            new_scope_cm = MagicMock()
+            new_scope_cm.__enter__.return_value = scope_mock
+            new_scope_cm.__exit__.return_value = False
             with (
                 patch('agents.events.bus._logger.error') as mock_log_error,
                 patch('agents.events.bus.sentry_sdk.capture_exception') as mock_sentry,
-                patch('agents.events.bus.sentry_sdk.set_tag') as mock_set_tag,
+                patch('agents.events.bus.sentry_sdk.new_scope', return_value=new_scope_cm) as mock_new_scope,
             ):
                 status = consume_outbox_event(
                     event_id=outbox.event_id,
@@ -415,12 +421,17 @@ class FanOutIdempotencyAndDeadLetterTests(TestCase):
         self.assertEqual(dlq.status, DeadLetterEvent.STATUS_OPEN)
         self.assertEqual(dlq.id_correlation, 'cor_retry_123')
         mock_log_error.assert_called_once()
-        self.assertEqual(mock_log_error.call_args.kwargs['id_correlation'], 'cor_retry_123')
-        mock_set_tag.assert_any_call('id_correlation', 'cor_retry_123')
+        log_kwargs = mock_log_error.call_args.kwargs
+        self.assertEqual(log_kwargs['id_correlation'], 'cor_retry_123')
+        self.assertIn('num_attempt', log_kwargs)
+        self.assertIn('num_max_attempts', log_kwargs)
+        self.assertIn('num_duration_ms', log_kwargs)
+        mock_new_scope.assert_called_once()
+        scope_mock.set_tag.assert_called_once_with('id_correlation', 'cor_retry_123')
         mock_sentry.assert_called_once()
 
     def test_invalid_or_unregistered_event_on_consume_dead_letters_immediately_as_permanent(self):
-        from unittest.mock import patch
+        from unittest.mock import MagicMock, patch
 
         from agents.events.bus import consume_outbox_event
 
@@ -432,10 +443,14 @@ class FanOutIdempotencyAndDeadLetterTests(TestCase):
             payload={'foo': 'bar'},
         )
 
+        scope_mock = MagicMock()
+        new_scope_cm = MagicMock()
+        new_scope_cm.__enter__.return_value = scope_mock
+        new_scope_cm.__exit__.return_value = False
         with (
             patch('agents.events.bus._logger.error') as mock_log_error,
             patch('agents.events.bus.sentry_sdk.capture_exception') as mock_sentry,
-            patch('agents.events.bus.sentry_sdk.set_tag') as mock_set_tag,
+            patch('agents.events.bus.sentry_sdk.new_scope', return_value=new_scope_cm) as mock_new_scope,
         ):
             status = consume_outbox_event(
                 event_id=bad_outbox.event_id,
@@ -449,17 +464,20 @@ class FanOutIdempotencyAndDeadLetterTests(TestCase):
         self.assertEqual(dlq.retry_count, 0)
         self.assertEqual(dlq.id_correlation, 'cor_perm_123')
         mock_log_error.assert_called_once()
-        mock_set_tag.assert_any_call('id_correlation', 'cor_perm_123')
+        mock_new_scope.assert_called_once()
+        scope_mock.set_tag.assert_called_once_with('id_correlation', 'cor_perm_123')
         mock_sentry.assert_called_once()
 
 
 class ReplayDlqCommandTests(TestCase):
     def test_replay_dlq_targeted_filters_and_marks_replayed(self):
         from io import StringIO
+        from unittest.mock import patch
 
         from django.core.management import call_command
+        from django.core.management.base import CommandError
 
-        from agents.events import temporary_consumer
+        from agents.events import temporary_consumer, use_eager_event_bus
 
         ev1 = OutboxEvent.objects.create(
             event_type='agents.thread.deleted',
@@ -497,26 +515,149 @@ class ReplayDlqCommandTests(TestCase):
             status=DeadLetterEvent.STATUS_OPEN,
         )
 
+        dlq1_sibling = DeadLetterEvent.objects.create(
+            event_id=ev1.event_id,
+            consumer_name='other_failed_consumer',
+            event_type='agents.thread.deleted',
+            id_correlation='cor_dlq_1',
+            error_class=DeadLetterEvent.ERROR_TRANSIENT,
+            status=DeadLetterEvent.STATUS_OPEN,
+        )
+
+        with self.assertRaises(CommandError):
+            call_command('replay_dlq', '--id', 'not-a-uuid')
+
         replayed = []
         with (
+            use_eager_event_bus(True),
             temporary_consumer('agents.thread.deleted', 'healthy_consumer', lambda env: replayed.append(('healthy', env.event_id))),
             temporary_consumer('agents.thread.deleted', 's3_cleanup', lambda env: replayed.append(('s3_cleanup', env.event_id))),
+            temporary_consumer('agents.thread.deleted', 'other_failed_consumer', lambda env: replayed.append(('other_failed', env.event_id))),
             temporary_consumer('agents.thread.updated', 'summary_updater', lambda env: replayed.append(('summary_updater', env.event_id))),
         ):
-            # 1. Replay by --id (only dlq1)
+            # 1. Replay by --id (only dlq1, not dlq1_sibling sharing event_id)
             out = StringIO()
             call_command('replay_dlq', '--id', str(dlq1.id), stdout=out)
             dlq1.refresh_from_db()
+            dlq1_sibling.refresh_from_db()
             dlq2.refresh_from_db()
             self.assertEqual(dlq1.status, DeadLetterEvent.STATUS_REPLAYED)
             self.assertIsNotNone(dlq1.replayed_at)
+            self.assertEqual(dlq1_sibling.status, DeadLetterEvent.STATUS_OPEN)
             self.assertEqual(dlq2.status, DeadLetterEvent.STATUS_OPEN)
             self.assertEqual(replayed, [('s3_cleanup', ev1.event_id)])
 
-            # 2. Replay remaining open rows via --consumer + --event-type / --all-open
+            # 2. Replay remaining open rows via --consumer + --event-type
             out2 = StringIO()
             call_command('replay_dlq', '--consumer', 'summary_updater', '--event-type', 'agents.thread.updated', stdout=out2)
             dlq2.refresh_from_db()
             self.assertEqual(dlq2.status, DeadLetterEvent.STATUS_REPLAYED)
             self.assertIsNotNone(dlq2.replayed_at)
             self.assertEqual(replayed, [('s3_cleanup', ev1.event_id), ('summary_updater', ev2.event_id)])
+
+        # 3. Non-eager mode dispatches to Celery task rather than running inline
+        with (
+            use_eager_event_bus(False),
+            patch('agents.tasks.consume_outbox_event_task.delay') as delay_mock,
+        ):
+            out3 = StringIO()
+            call_command('replay_dlq', '--id', str(dlq1_sibling.id), stdout=out3)
+            delay_mock.assert_called_once_with(
+                event_id=str(ev1.event_id),
+                consumer_name='other_failed_consumer',
+            )
+            dlq1_sibling.refresh_from_db()
+            self.assertEqual(dlq1_sibling.status, DeadLetterEvent.STATUS_REPLAYED)
+
+    def test_dlq_sanitizes_error_message_and_prune_preserves_open_dlq(self):
+        from datetime import timedelta
+        from unittest.mock import MagicMock, patch
+
+        from django.utils import timezone
+
+        from agents.events import temporary_consumer
+        from agents.events.bus import consume_outbox_event, prune_dispatched_outbox_events
+
+        old_time = timezone.now() - timedelta(days=45)
+        outbox = OutboxEvent.objects.create(
+            event_type='agents.thread.deleted',
+            aggregate_type='thread',
+            aggregate_id='thr_secret_err',
+            id_correlation='cor_secret_err',
+            payload={'thread_id': 'thr_secret_err', 'owner_id': 'usr_1', 's3_targets': ['a.png']},
+            status=OutboxEvent.STATUS_DISPATCHED,
+            dispatched_at=old_time,
+        )
+
+        def _failing_handler(_env):
+            raise RuntimeError('Failed calling https://user:supersecret@example.com with token=sk-secret123456')
+
+        scope_mock = MagicMock()
+        new_scope_cm = MagicMock()
+        new_scope_cm.__enter__.return_value = scope_mock
+        new_scope_cm.__exit__.return_value = False
+
+        with (
+            temporary_consumer('agents.thread.deleted', 'leaky_consumer', _failing_handler),
+            patch('agents.events.bus.sentry_sdk.new_scope', return_value=new_scope_cm) as new_scope_mock,
+            patch('agents.events.bus.sentry_sdk.capture_exception') as capture_mock,
+        ):
+            status = consume_outbox_event(event_id=outbox.event_id, consumer_name='leaky_consumer')
+
+        self.assertEqual(status, 'dead_lettered')
+        dlq = DeadLetterEvent.objects.get(event_id=outbox.event_id, consumer_name='leaky_consumer')
+        self.assertNotIn('supersecret', dlq.error_message)
+        self.assertNotIn('sk-secret123456', dlq.error_message)
+        new_scope_mock.assert_called_once()
+        scope_mock.set_tag.assert_called_once_with('id_correlation', 'cor_secret_err')
+        capture_mock.assert_called_once()
+
+        # Open DLQ row prevents 30-day pruning from deleting the OutboxEvent
+        deleted = prune_dispatched_outbox_events(days=30)
+        self.assertEqual(deleted, 0)
+        self.assertTrue(OutboxEvent.objects.filter(event_id=outbox.event_id).exists())
+
+        # Once DLQ is replayed, pruning removes the old OutboxEvent
+        dlq.status = DeadLetterEvent.STATUS_REPLAYED
+        dlq.save(update_fields=['status'])
+        deleted_after = prune_dispatched_outbox_events(days=30)
+        self.assertEqual(deleted_after, 1)
+
+
+class OutboxConcurrencyTests(TransactionTestCase):
+    def test_skip_locked_prevents_concurrent_double_claim(self):
+        import threading
+
+        from django.db import connections
+
+        from agents.events.bus import claim_outbox_events
+
+        ev = OutboxEvent.objects.create(
+            event_type='agents.thread.created',
+            aggregate_type='thread',
+            aggregate_id='thr_concurrent_1',
+            id_correlation='cor_concurrent_1',
+            payload={'thread_id': 'thr_concurrent_1', 'owner_id': 'usr_1', 'agent_id': 'general', 'title': 'Hi'},
+            status=OutboxEvent.STATUS_PENDING,
+        )
+
+        results: list[list] = [[], []]
+        barrier = threading.Barrier(2)
+
+        def _worker(idx: int):
+            try:
+                barrier.wait(timeout=5)
+                claimed = claim_outbox_events(event_ids=[ev.event_id], batch_size=10)
+                results[idx] = [row.event_id for row in claimed]
+            finally:
+                connections.close_all()
+
+        t1 = threading.Thread(target=_worker, args=(0,))
+        t2 = threading.Thread(target=_worker, args=(1,))
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+
+        all_claimed = results[0] + results[1]
+        self.assertEqual(all_claimed, [ev.event_id])

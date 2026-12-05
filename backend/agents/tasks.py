@@ -514,7 +514,7 @@ def sweep_outbox_events(*, batch_size: int = 100) -> dict[str, Any]:
     return {'dispatched': dispatched}
 
 
-@shared_task(bind=True, name='agents.tasks.consume_outbox_event_task', max_retries=3)
+@shared_task(bind=True, name='agents.tasks.consume_outbox_event_task')
 def consume_outbox_event_task(
     self,
     *,
@@ -525,7 +525,7 @@ def consume_outbox_event_task(
     from agents.events.bus import MAX_CONSUMER_RETRIES, consume_outbox_event
 
     def _celery_retry(countdown: float, exc: Exception) -> None:
-        raise self.retry(exc=exc, countdown=countdown)
+        raise self.retry(exc=exc, countdown=countdown, max_retries=MAX_CONSUMER_RETRIES)
 
     attempt = int(getattr(self.request, 'retries', 0) or 0)
     status = consume_outbox_event(
@@ -536,13 +536,14 @@ def consume_outbox_event_task(
         eager=False,
         retry_callback=_celery_retry,
     )
-    return {'event_id': event_id, 'consumer_name': consumer_name, 'status': status}
+    return {'event_id': event_id, 'consumer_name': consumer_name, 'status': str(status)}
 
 
 @shared_task(name='agents.tasks.prune_outbox_events')
-def prune_outbox_events(*, days: int = 30) -> dict[str, Any]:
-    """Prune dispatched OutboxEvent rows older than 30 days."""
-    from agents.events.bus import prune_dispatched_outbox_events
+def prune_outbox_events(*, days: int | None = None) -> dict[str, Any]:
+    """Prune dispatched OutboxEvent rows older than the retention window."""
+    from agents.events.bus import DEFAULT_PRUNE_DAYS, prune_dispatched_outbox_events
 
-    deleted = prune_dispatched_outbox_events(days=days)
+    effective_days = DEFAULT_PRUNE_DAYS if days is None else days
+    deleted = prune_dispatched_outbox_events(days=effective_days)
     return {'deleted': deleted}

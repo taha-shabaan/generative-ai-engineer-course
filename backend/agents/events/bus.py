@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import random
+import time
 import uuid
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import timedelta
+from enum import StrEnum
 from typing import Any
 
 import sentry_sdk
@@ -42,6 +45,42 @@ class TransientEventError(Exception):
 
 class PermanentEventError(Exception):
     """Non-retryable consumer error that dead-letters immediately."""
+
+
+class ConsumeStatus(StrEnum):
+    """Outcome of executing an isolated outbox consumer."""
+
+    MISSING = 'missing'
+    DUPLICATE = 'duplicate'
+    DEAD_LETTERED = 'dead_lettered'
+    RETRYING = 'retrying'
+    PROCESSED = 'processed'
+
+
+@dataclass(frozen=True, slots=True)
+class _DeadLetterContext:
+    consumer_name: str
+    error_class: str
+    error_code: str
+    exc: Exception
+    attempt: int = 0
+    max_attempts: int = MAX_CONSUMER_RETRIES + 1
+    duration_ms: int = 0
+    payload_snapshot: dict[str, Any] | None = None
+
+
+def envelope_from_outbox(row: OutboxEvent) -> DomainEventEnvelope:
+    """Reconstruct and validate a DomainEventEnvelope from an OutboxEvent row."""
+    return validate_and_sanitize_event(
+        event_type=row.event_type,
+        aggregate_type=row.aggregate_type,
+        aggregate_id=row.aggregate_id,
+        id_correlation=row.id_correlation,
+        payload=row.payload,
+        occurred_at=row.occurred_at,
+        event_id=row.event_id,
+        schema_version=row.schema_version,
+    )
 
 
 def compute_retry_delay_seconds(
@@ -204,28 +243,27 @@ def claim_outbox_events(
 
 def _record_dead_letter(
     *,
-    event_id: uuid.UUID,
-    consumer_name: str,
-    event_type: str,
-    id_correlation: str,
-    error_class: str,
-    error_code: str,
-    error_message: str,
-    retry_count: int,
-    payload_snapshot: dict[str, Any],
-    exc: Exception,
+    outbox: OutboxEvent,
+    context: _DeadLetterContext,
 ) -> DeadLetterEvent:
-    sanitized_snapshot = sanitize_payload(payload_snapshot)
+    raw_message = str(context.exc) or context.exc.__class__.__name__
+    sanitized_message = str(sanitize_payload(raw_message))
+    snapshot_input = (
+        context.payload_snapshot
+        if context.payload_snapshot is not None
+        else (outbox.payload if isinstance(outbox.payload, dict) else {})
+    )
+    sanitized_snapshot = sanitize_payload(snapshot_input)
     dlq, _ = DeadLetterEvent.objects.update_or_create(
-        event_id=event_id,
-        consumer_name=consumer_name,
+        event_id=outbox.event_id,
+        consumer_name=context.consumer_name,
         defaults={
-            'event_type': event_type,
-            'id_correlation': id_correlation,
-            'error_class': error_class,
-            'error_code': error_code[:64],
-            'error_message': error_message,
-            'retry_count': retry_count,
+            'event_type': outbox.event_type,
+            'id_correlation': outbox.id_correlation,
+            'error_class': context.error_class,
+            'error_code': context.error_code[:64],
+            'error_message': sanitized_message,
+            'retry_count': context.attempt,
             'payload_snapshot': sanitized_snapshot,
             'status': DeadLetterEvent.STATUS_OPEN,
             'replayed_at': None,
@@ -233,18 +271,29 @@ def _record_dead_letter(
     )
     _logger.error(
         'outbox.consumer.dead_lettered',
-        id_correlation=id_correlation,
-        event_id=str(event_id),
-        consumer_name=consumer_name,
-        event_type=event_type,
-        str_error_class=error_class,
-        str_error_code=error_code,
-        str_error_message=error_message,
-        retry_count=retry_count,
+        id_correlation=outbox.id_correlation,
+        str_event_id=str(outbox.event_id),
+        str_consumer_name=context.consumer_name,
+        str_event_type=outbox.event_type,
+        str_error_class=context.error_class,
+        str_error_code=context.error_code,
+        str_error_message=sanitized_message,
+        num_attempt=context.attempt + 1,
+        num_max_attempts=context.max_attempts,
+        num_duration_ms=context.duration_ms,
     )
-    sentry_sdk.set_tag('id_correlation', id_correlation)
-    sentry_sdk.capture_exception(exc)
+    with sentry_sdk.new_scope() as scope:
+        scope.set_tag('id_correlation', outbox.id_correlation)
+        sentry_sdk.capture_exception(context.exc)
     return dlq
+
+
+def _mark_outbox_dispatched(event_id: uuid.UUID) -> None:
+    OutboxEvent.objects.filter(event_id=event_id).update(
+        status=OutboxEvent.STATUS_DISPATCHED,
+        dispatched_at=timezone.now(),
+        locked_at=None,
+    )
 
 
 def dispatch_outbox_events(
@@ -263,34 +312,21 @@ def dispatch_outbox_events(
     dispatched_count = 0
     for row in rows:
         try:
-            validate_and_sanitize_event(
-                event_type=row.event_type,
-                aggregate_type=row.aggregate_type,
-                aggregate_id=row.aggregate_id,
-                id_correlation=row.id_correlation,
-                payload=row.payload,
-                occurred_at=row.occurred_at,
-                event_id=row.event_id,
-                schema_version=row.schema_version,
-            )
+            envelope_from_outbox(row)
         except EventValidationError as exc:
             _record_dead_letter(
-                event_id=row.event_id,
-                consumer_name='__dispatcher__',
-                event_type=row.event_type,
-                id_correlation=row.id_correlation,
-                error_class=DeadLetterEvent.ERROR_PERMANENT,
-                error_code='INVALID_OUTBOX_EVENT',
-                error_message=str(exc),
-                retry_count=0,
-                payload_snapshot=row.payload if isinstance(row.payload, dict) else {},
-                exc=exc,
+                outbox=row,
+                context=_DeadLetterContext(
+                    consumer_name='__dispatcher__',
+                    error_class=DeadLetterEvent.ERROR_PERMANENT,
+                    error_code='INVALID_OUTBOX_EVENT',
+                    exc=exc,
+                    attempt=0,
+                    max_attempts=1,
+                    duration_ms=0,
+                ),
             )
-            OutboxEvent.objects.filter(event_id=row.event_id).update(
-                status=OutboxEvent.STATUS_DISPATCHED,
-                dispatched_at=timezone.now(),
-                locked_at=None,
-            )
+            _mark_outbox_dispatched(row.event_id)
             dispatched_count += 1
             continue
 
@@ -308,11 +344,7 @@ def dispatch_outbox_events(
                     consumer_name=consumer_name,
                 )
 
-        OutboxEvent.objects.filter(event_id=row.event_id).update(
-            status=OutboxEvent.STATUS_DISPATCHED,
-            dispatched_at=timezone.now(),
-            locked_at=None,
-        )
+        _mark_outbox_dispatched(row.event_id)
         dispatched_count += 1
 
     return dispatched_count
@@ -326,64 +358,60 @@ def consume_outbox_event(
     max_retries: int = MAX_CONSUMER_RETRIES,
     eager: bool = False,
     retry_callback: Callable[[float, Exception], None] | None = None,
-) -> str:
+) -> ConsumeStatus:
     """Execute one isolated consumer with ProcessedEvent idempotency, retries, and DLQ fallback."""
     outbox = OutboxEvent.objects.filter(event_id=event_id).first()
     if outbox is None:
-        return 'missing'
+        return ConsumeStatus.MISSING
 
     if ProcessedEvent.objects.filter(
         event_id=outbox.event_id,
         consumer_name=consumer_name,
     ).exists():
-        return 'duplicate'
+        return ConsumeStatus.DUPLICATE
 
+    started_at = time.monotonic()
+    max_attempts = max_retries + 1
     bind_run_context(id_correlation=outbox.id_correlation, run_id=str(outbox.event_id))
     try:
         try:
-            envelope = validate_and_sanitize_event(
-                event_type=outbox.event_type,
-                aggregate_type=outbox.aggregate_type,
-                aggregate_id=outbox.aggregate_id,
-                id_correlation=outbox.id_correlation,
-                payload=outbox.payload,
-                occurred_at=outbox.occurred_at,
-                event_id=outbox.event_id,
-                schema_version=outbox.schema_version,
-            )
+            envelope = envelope_from_outbox(outbox)
         except EventValidationError as exc:
+            duration_ms = int((time.monotonic() - started_at) * 1000)
             _record_dead_letter(
-                event_id=outbox.event_id,
-                consumer_name=consumer_name,
-                event_type=outbox.event_type,
-                id_correlation=outbox.id_correlation,
-                error_class=DeadLetterEvent.ERROR_PERMANENT,
-                error_code='INVALID_EVENT_SCHEMA',
-                error_message=str(exc),
-                retry_count=attempt,
-                payload_snapshot=outbox.payload if isinstance(outbox.payload, dict) else {},
-                exc=exc,
+                outbox=outbox,
+                context=_DeadLetterContext(
+                    consumer_name=consumer_name,
+                    error_class=DeadLetterEvent.ERROR_PERMANENT,
+                    error_code='INVALID_EVENT_SCHEMA',
+                    exc=exc,
+                    attempt=attempt,
+                    max_attempts=1,
+                    duration_ms=duration_ms,
+                ),
             )
-            return 'dead_lettered'
+            return ConsumeStatus.DEAD_LETTERED
 
         handler = get_consumers_for_event(outbox.event_type).get(consumer_name)
         if handler is None:
             exc = PermanentEventError(
                 f'No handler registered for consumer={consumer_name!r} on {outbox.event_type!r}'
             )
+            duration_ms = int((time.monotonic() - started_at) * 1000)
             _record_dead_letter(
-                event_id=outbox.event_id,
-                consumer_name=consumer_name,
-                event_type=outbox.event_type,
-                id_correlation=outbox.id_correlation,
-                error_class=DeadLetterEvent.ERROR_PERMANENT,
-                error_code='UNKNOWN_CONSUMER',
-                error_message=str(exc),
-                retry_count=attempt,
-                payload_snapshot=envelope.payload,
-                exc=exc,
+                outbox=outbox,
+                context=_DeadLetterContext(
+                    consumer_name=consumer_name,
+                    error_class=DeadLetterEvent.ERROR_PERMANENT,
+                    error_code='UNKNOWN_CONSUMER',
+                    exc=exc,
+                    attempt=attempt,
+                    max_attempts=1,
+                    duration_ms=duration_ms,
+                    payload_snapshot=envelope.payload,
+                ),
             )
-            return 'dead_lettered'
+            return ConsumeStatus.DEAD_LETTERED
 
         try:
             with transaction.atomic():
@@ -392,10 +420,11 @@ def consume_outbox_event(
                     consumer_name=consumer_name,
                 )
                 if not created:
-                    return 'duplicate'
+                    return ConsumeStatus.DUPLICATE
                 handler(envelope)
-            return 'processed'
+            return ConsumeStatus.PROCESSED
         except Exception as exc:
+            duration_ms = int((time.monotonic() - started_at) * 1000)
             is_transient = isinstance(
                 exc,
                 (TransientEventError, OSError, TimeoutError, ConnectionError),
@@ -405,16 +434,16 @@ def consume_outbox_event(
                 _logger.warning(
                     'outbox.consumer.retrying',
                     id_correlation=outbox.id_correlation,
-                    event_id=str(outbox.event_id),
-                    consumer_name=consumer_name,
-                    event_type=outbox.event_type,
+                    str_event_id=str(outbox.event_id),
+                    str_consumer_name=consumer_name,
+                    str_event_type=outbox.event_type,
                     num_attempt=attempt + 1,
-                    num_max_attempts=max_retries,
-                    countdown_seconds=round(countdown, 3),
+                    num_max_attempts=max_attempts,
+                    num_countdown_seconds=round(countdown, 3),
                 )
                 if retry_callback is not None:
                     retry_callback(countdown, exc)
-                    return 'retrying'
+                    return ConsumeStatus.RETRYING
                 if eager:
                     return consume_outbox_event(
                         event_id=outbox.event_id,
@@ -423,7 +452,7 @@ def consume_outbox_event(
                         max_retries=max_retries,
                         eager=True,
                     )
-                return 'retrying'
+                return ConsumeStatus.RETRYING
 
             error_class = (
                 DeadLetterEvent.ERROR_TRANSIENT
@@ -432,27 +461,35 @@ def consume_outbox_event(
             )
             error_code = 'TRANSIENT_RETRIES_EXHAUSTED' if is_transient else 'PERMANENT_CONSUMER_ERROR'
             _record_dead_letter(
-                event_id=outbox.event_id,
-                consumer_name=consumer_name,
-                event_type=outbox.event_type,
-                id_correlation=outbox.id_correlation,
-                error_class=error_class,
-                error_code=error_code,
-                error_message=str(exc) or exc.__class__.__name__,
-                retry_count=attempt,
-                payload_snapshot=envelope.payload,
-                exc=exc,
+                outbox=outbox,
+                context=_DeadLetterContext(
+                    consumer_name=consumer_name,
+                    error_class=error_class,
+                    error_code=error_code,
+                    exc=exc,
+                    attempt=attempt,
+                    max_attempts=max_attempts if is_transient else 1,
+                    duration_ms=duration_ms,
+                    payload_snapshot=envelope.payload,
+                ),
             )
-            return 'dead_lettered'
+            return ConsumeStatus.DEAD_LETTERED
     finally:
         clear_run_context()
 
 
 def prune_dispatched_outbox_events(*, days: int = DEFAULT_PRUNE_DAYS) -> int:
-    """Delete dispatched OutboxEvent rows older than the retention window."""
+    """Delete dispatched OutboxEvent rows older than the retention window, preserving open DLQ rows."""
     cutoff = timezone.now() - timedelta(days=days)
-    deleted_count, _ = OutboxEvent.objects.filter(
-        status=OutboxEvent.STATUS_DISPATCHED,
-        dispatched_at__lt=cutoff,
-    ).delete()
+    open_dlq_event_ids = DeadLetterEvent.objects.filter(
+        status=DeadLetterEvent.STATUS_OPEN,
+    ).values_list('event_id', flat=True)
+    deleted_count, _ = (
+        OutboxEvent.objects.filter(
+            status=OutboxEvent.STATUS_DISPATCHED,
+            dispatched_at__lt=cutoff,
+        )
+        .exclude(event_id__in=open_dlq_event_ids)
+        .delete()
+    )
     return deleted_count
