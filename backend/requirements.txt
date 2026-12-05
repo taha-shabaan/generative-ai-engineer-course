@@ -14,5 +14,6 @@ whitenoise
 structlog
 sentry-sdk
 redis
+celery
 boto3
 cryptography

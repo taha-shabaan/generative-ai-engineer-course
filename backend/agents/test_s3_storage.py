@@ -117,6 +117,13 @@ class UploadAndRagS3PersistenceTests(APITestCase):
         mock_client.generate_presigned_url.return_value = (
             'https://test-bucket.s3.amazonaws.com/hub/rag/spec.pdf?X-Amz-Signature=sig2'
         )
+        mock_client = MagicMock()
+        mock_client.generate_presigned_url.return_value = (
+            'https://test-bucket.s3.amazonaws.com/hub/rag/spec.pdf?X-Amz-Signature=sig2'
+        )
+        mock_body = MagicMock()
+        mock_body.read.return_value = b'%PDF-1.4\n1 0 obj\n<<>>\nendobj\nHello RAG world\n%%EOF'
+        mock_client.get_object.return_value = {'Body': mock_body}
         adapter = S3MediaStorageAdapter(bucket='test-bucket', s3_client=mock_client)
 
         pdf_file = SimpleUploadedFile(
@@ -127,8 +134,8 @@ class UploadAndRagS3PersistenceTests(APITestCase):
         with patch('agents.storage.get_media_storage', return_value=adapter):
             response = self.client.post('/api/rag/upload', {'file': pdf_file}, format='multipart')
 
-        self.assertEqual(response.status_code, 201)
-        payload = response.json()
+        self.assertEqual(response.status_code, 202)
+        payload = response.json()['document']
         self.assertEqual(
             payload['url'],
             'https://test-bucket.s3.amazonaws.com/hub/rag/spec.pdf?X-Amz-Signature=sig2',
@@ -281,6 +288,9 @@ class ImageGenAndThreadLifecycleS3Tests(APITestCase):
             'https://test-bucket.s3.amazonaws.com/hub/rag/spec.pdf?X-Amz-Signature=sig_rag'
         )
         mock_client.delete_objects.return_value = {'Deleted': [{'Key': 'hub/rag/spec.pdf'}]}
+        mock_body = MagicMock()
+        mock_body.read.return_value = b'%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n'
+        mock_client.get_object.return_value = {'Body': mock_body}
         adapter = S3MediaStorageAdapter(bucket='test-bucket', s3_client=mock_client)
 
         pdf_bytes = b'%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n'
@@ -290,8 +300,8 @@ class ImageGenAndThreadLifecycleS3Tests(APITestCase):
                 {'file': SimpleUploadedFile('spec.pdf', pdf_bytes, content_type='application/pdf')},
                 format='multipart',
             )
-            self.assertEqual(rag_resp.status_code, 201)
-            rag_id = rag_resp.json()['id']
+            self.assertEqual(rag_resp.status_code, 202)
+            rag_id = rag_resp.json()['document']['id']
 
             thread_resp = self.client.post(
                 '/api/threads',

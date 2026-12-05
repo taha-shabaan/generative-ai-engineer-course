@@ -16,6 +16,10 @@ DEBUG = _cfg.ENV_DEBUG
 ALLOWED_HOSTS = _cfg.allowed_hosts_list
 CORS_ALLOWED_ORIGINS = _cfg.cors_allowed_origins_list
 REDIS_URL = _cfg.ENV_REDIS_URL
+CELERY_BROKER_URL = REDIS_URL or 'memory://'
+CELERY_RESULT_BACKEND = REDIS_URL or 'cache+memory://'
+CELERY_TASK_ALWAYS_EAGER = _is_test_run
+CELERY_TASK_EAGER_PROPAGATES = _is_test_run
 SENTRY_DSN = _cfg.resolved_sentry_dsn
 LOG_LEVEL = _cfg.ENV_LOG_LEVEL
 

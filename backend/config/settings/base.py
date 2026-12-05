@@ -82,3 +82,18 @@ MAILERS = {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
     },
 }
+
+CELERY_ACCEPT_CONTENT = ['json']
+CELERY_TASK_SERIALIZER = 'json'
+CELERY_RESULT_SERIALIZER = 'json'
+CELERY_TIMEZONE = 'UTC'
+CELERY_BEAT_SCHEDULE = {
+    'prune-stale-langgraph-checkpoints': {
+        'task': 'agents.tasks.prune_stale_langgraph_checkpoints',
+        'schedule': 24 * 60 * 60,
+    },
+    'cleanup-expired-guest-sandboxes': {
+        'task': 'agents.tasks.cleanup_expired_guest_sandboxes',
+        'schedule': 24 * 60 * 60,
+    },
+}

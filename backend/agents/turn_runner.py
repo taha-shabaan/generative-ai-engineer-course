@@ -3,9 +3,11 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import structlog
+from django.utils import timezone
 
 from ai_engine.context import RunContext
 from agents.identity import (
@@ -20,7 +22,7 @@ from agents.model_catalog import (
     get_models_catalog,
 )
 from agents import multimodal
-from agents.models import Attachment, HubUser, RagDocument, Thread, Turn
+from agents.models import Attachment, HubUser, RagDocument, Run, Thread, Turn
 from agents.observability import bind_run_context
 
 _logger = structlog.get_logger('agents.turn_runner')
@@ -221,6 +223,17 @@ class TurnRunner:
         consume_turn_quota(hub_user)
 
         run_id = uuid.uuid4()
+        Run.objects.create(
+            run_id=run_id,
+            id_correlation=correlation_id or f'cor_{uuid.uuid4().hex[:12]}',
+            owner=hub_user,
+            thread=thread,
+            agent_id=agent_id,
+            model_id=model_profile['id'],
+            run_kind=Run.KIND_TURN,
+            status=Run.STATUS_QUEUED,
+        )
+
         is_authenticated = hub_user.owner_type != HubUser.OWNER_PUBLIC
         visitor_id = hub_user.visitor_id or str(hub_user.id)
         run_context = RunContext(
@@ -268,6 +281,11 @@ class TurnRunner:
             run_context = replace(run_context, id_correlation=correlation_id)
         bind_run_context(run_id=run_context.run_id, id_correlation=run_context.id_correlation)
 
+        Run.objects.filter(run_id=prepared.run_id).update(
+            status=Run.STATUS_RUNNING,
+            started_at=timezone.now(),
+        )
+
         _logger.info(
             'run.started',
             str_workflow_id=f'agents.{prepared.agent_id}.turn',
@@ -287,6 +305,9 @@ class TurnRunner:
 
         chunks: list[str] = []
         artifacts: list[dict[str, Any]] = []
+        input_tokens = 0
+        output_tokens = 0
+        cost_usd = Decimal('0.000000')
 
         try:
             for event in self._completion_streamer(
@@ -314,7 +335,26 @@ class TurnRunner:
                             'type': 'artifact.ready',
                             'artifact': multimodal.hydrate_artifact_media(canonical),
                         }
+                elif event_type == 'usage':
+                    input_tokens += max(0, int(event.get('input_tokens') or 0))
+                    output_tokens += max(0, int(event.get('output_tokens') or 0))
+                    raw_cost = event.get('cost_usd')
+                    if raw_cost is not None:
+                        try:
+                            cost_usd += Decimal(str(raw_cost))
+                        except (InvalidOperation, ValueError):
+                            pass
         except Exception as exc:
+            failure_latency_ms = max(1, int((time.monotonic() - start_ts) * 1000))
+            error_message = str(exc) or 'LLM execution failed mid-stream.'
+            Run.objects.filter(run_id=prepared.run_id).update(
+                status=Run.STATUS_FAILED,
+                latency_ms=failure_latency_ms,
+                error_class=Run.ERROR_TRANSIENT,
+                error_code='STREAM_EXECUTION_FAILED',
+                error_message=error_message,
+                completed_at=timezone.now(),
+            )
             _logger.error(
                 'run.failed',
                 str_workflow_id=f'agents.{prepared.agent_id}.turn',
@@ -322,14 +362,14 @@ class TurnRunner:
                 str_status='failure',
                 str_error_class='transient',
                 str_error_code='STREAM_EXECUTION_FAILED',
-                str_error_message=str(exc) or 'LLM execution failed mid-stream.',
-                num_duration_ms=max(1, int((time.monotonic() - start_ts) * 1000)),
+                str_error_message=error_message,
+                num_duration_ms=failure_latency_ms,
                 thread_id=str(prepared.thread.thread_id),
             )
             yield {
                 'type': 'turn.failed',
                 'code': 'STREAM_EXECUTION_FAILED',
-                'message': str(exc) or 'LLM execution failed mid-stream.',
+                'message': error_message,
                 'error_class': 'transient',
                 'suggested_fallback_model_id': prepared.suggested_fallback,
             }
@@ -349,6 +389,17 @@ class TurnRunner:
             latency_ms=latency_ms,
             toggles=prepared.toggles,
             artifacts=artifacts,
+        )
+
+        Run.objects.filter(run_id=prepared.run_id).update(
+            status=Run.STATUS_SUCCEEDED,
+            turn=assistant_turn,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=input_tokens + output_tokens,
+            cost_usd=cost_usd,
+            latency_ms=latency_ms,
+            completed_at=timezone.now(),
         )
 
         refined_title: str | None = None

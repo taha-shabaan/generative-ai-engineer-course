@@ -40,6 +40,10 @@ class MediaStorageAdapter(Protocol):
         """Persist binary bytes at key and return canonical s3:// URI."""
         ...
 
+    def get_bytes(self, key_or_uri: str) -> bytes:
+        """Read binary bytes for the given canonical key or s3:// URI."""
+        ...
+
     def generate_presigned_url(self, key_or_uri: str, *, expires_in: int | None = None) -> str:
         """Mint a short-lived HTTPS presigned URL (or fallback URL) for key_or_uri."""
         ...
@@ -101,6 +105,12 @@ class S3MediaStorageAdapter:
         )
         return build_s3_uri(self.bucket, clean_key)
 
+    def get_bytes(self, key_or_uri: str) -> bytes:
+        bucket, key = self._resolve_bucket_and_key(key_or_uri)
+        response = self._get_client().get_object(Bucket=bucket, Key=key)
+        body = response['Body']
+        return bytes(body.read())
+
     def generate_presigned_url(self, key_or_uri: str, *, expires_in: int | None = None) -> str:
         bucket, key = self._resolve_bucket_and_key(key_or_uri)
         ttl = max(60, int(expires_in)) if expires_in is not None else self.presigned_ttl_seconds
@@ -151,6 +161,15 @@ class InMemoryMediaStorageAdapter:
             while len(self._objects) > self._max_items:
                 self._objects.popitem(last=False)
         return build_s3_uri(self.bucket, clean_key)
+
+    def get_bytes(self, key_or_uri: str) -> bytes:
+        parsed = parse_s3_uri(key_or_uri)
+        key = parsed[1] if parsed is not None else str(key_or_uri).lstrip('/')
+        with self._lock:
+            entry = self._objects.get(key)
+        if entry is None:
+            raise FileNotFoundError(f'Object not found in memory storage: {key}')
+        return entry[0]
 
     def generate_presigned_url(self, key_or_uri: str, *, expires_in: int | None = None) -> str:
         _ = expires_in

@@ -51,13 +51,14 @@ class WorkspaceEndpointsTests(TestCase):
         pdf_bytes = b'%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n'
         pdf_file = SimpleUploadedFile('architecture.pdf', pdf_bytes, content_type='application/pdf')
         upload_resp = self.client.post('/api/rag/upload', {'file': pdf_file})
-        self.assertEqual(upload_resp.status_code, 201)
-        doc_payload = upload_resp.json()
+        self.assertEqual(upload_resp.status_code, 202)
+        upload_data = upload_resp.json()
+        doc_payload = self.client.get(upload_data['poll_url']).json()['result']
         self.assertEqual(doc_payload['name'], 'architecture.pdf')
         self.assertEqual(doc_payload['status'], 'ready')
         self.assertGreaterEqual(doc_payload['pages'], 1)
         self.assertGreaterEqual(doc_payload['chunks'], 1)
-        self.assertTrue(doc_payload['id'])
+        self.assertTrue(doc_payload['rag_document_id'])
 
         captured_kwargs = {}
 
@@ -74,7 +75,7 @@ class WorkspaceEndpointsTests(TestCase):
                         'model_id': 'gemini-2.5-flash',
                         'message': 'Summarize the uploaded PDF',
                         'toggles': {'web_search': False, 'rag': True, 'voice_auto_speak': False},
-                        'attachment_ids': [doc_payload['id']],
+                        'attachment_ids': [doc_payload['rag_document_id']],
                     }
                 ),
                 content_type='application/json',
@@ -82,7 +83,7 @@ class WorkspaceEndpointsTests(TestCase):
             self.assertEqual(chat_resp.status_code, 200)
             b''.join(chat_resp.streaming_content)
 
-        self.assertEqual(captured_kwargs.get('attachment_ids'), [doc_payload['id']])
+        self.assertEqual(captured_kwargs.get('attachment_ids'), [doc_payload['rag_document_id']])
 
     def test_rag_upload_defaults_to_pgvector_and_retrieves_extracted_chunks(self):
         from agents.capabilities import retrieve_rag_context
@@ -95,8 +96,8 @@ class WorkspaceEndpointsTests(TestCase):
         )
         pdf_file = SimpleUploadedFile('rag-notes.pdf', pdf_bytes, content_type='application/pdf')
         upload_resp = self.client.post('/api/rag/upload', {'file': pdf_file})
-        self.assertEqual(upload_resp.status_code, 201)
-        doc_id = upload_resp.json()['id']
+        self.assertEqual(upload_resp.status_code, 202)
+        doc_id = upload_resp.json()['document']['id']
 
         doc = RagDocument.objects.get(id=doc_id)
         self.assertEqual(doc.vector_store, 'pgvector')
