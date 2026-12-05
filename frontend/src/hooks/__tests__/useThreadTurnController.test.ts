@@ -31,6 +31,14 @@ const mockIdentity: VisitorIdentity = {
 };
 
 function makeThread(overrides: Partial<ThreadRecord> = {}): ThreadRecord {
+  const messages = overrides.messages ?? [
+    {
+      id: 'turn_u1',
+      role: 'user',
+      content: 'Hello',
+      timestamp: '2026-11-29T10:00:00Z',
+    },
+  ];
   return {
     id: 'thr_1',
     title: 'Initial Thread',
@@ -39,16 +47,12 @@ function makeThread(overrides: Partial<ThreadRecord> = {}): ThreadRecord {
     ownerType: 'public',
     ownerId: 'vis_test_1',
     isPinned: false,
+    turnCount: overrides.turnCount ?? messages.length,
+    lastMessagePreview: overrides.lastMessagePreview ?? '',
+    messagesLoaded: overrides.messagesLoaded ?? true,
     createdAt: '2026-11-29T10:00:00Z',
     updatedAt: '2026-11-29T10:00:00Z',
-    messages: [
-      {
-        id: 'turn_u1',
-        role: 'user',
-        content: 'Hello',
-        timestamp: '2026-11-29T10:00:00Z',
-      },
-    ],
+    messages,
     ...overrides,
   };
 }
@@ -56,6 +60,7 @@ function makeThread(overrides: Partial<ThreadRecord> = {}): ThreadRecord {
 function makeThreadsApi(overrides: Partial<ThreadsApiAdapter> = {}): ThreadsApiAdapter {
   return {
     fetchThreads: vi.fn().mockResolvedValue([]),
+    fetchThreadById: vi.fn().mockImplementation(async (id) => makeThread({ id, messagesLoaded: true })),
     updateThread: vi.fn().mockImplementation(async (id, patch) =>
       makeThread({
         id,
@@ -347,5 +352,302 @@ describe('useThreadTurnController', () => {
     expect(result.current.threads[0].id).toBe('thr_1');
     expect(result.current.activeThreadId).toBe('thr_1');
     expect(result.current.threadActionError).toBe('Delete rejected');
+  });
+
+  it('keeps isAgentLocked true via turnCount before lazy Turn hydration finishes', async () => {
+    const unhydratedThread = makeThread({
+      id: 'thr_unhydrated',
+      agentId: 'weather',
+      turnCount: 2,
+      messagesLoaded: false,
+      messages: [],
+    });
+    const threadsApi = makeThreadsApi({
+      fetchThreads: vi.fn().mockResolvedValue([unhydratedThread]),
+    });
+
+    const { result } = renderHook(() =>
+      useThreadTurnController({
+        threadsApi,
+        chatApi: {
+          async *streamChatTurn() {
+            // unused
+          },
+        },
+        identity: mockIdentity,
+        activeModel: mockModel,
+        compatibilityIssue: null,
+        toggles: { webSearch: false, rag: false, voiceAutoSpeak: false },
+        activeRagDocIds: [],
+        pendingAttachments: [],
+        geoLocation: null,
+        draftPrompt: '',
+        setDraftPrompt: vi.fn(),
+        clearPendingAttachments: vi.fn(),
+      }),
+    );
+
+    await waitFor(() => expect(result.current.threads).toHaveLength(1));
+
+    act(() => {
+      result.current.handleSelectThread('thr_unhydrated');
+    });
+
+    expect(result.current.isAgentLocked).toBe(true);
+    expect(result.current.activeAgentId).toBe('weather');
+
+    // Switching agents on a locked unhydrated thread opens a new thread
+    act(() => {
+      result.current.handleSelectAgent('coding');
+    });
+    expect(result.current.activeThreadId).toBeNull();
+    expect(result.current.activeAgentId).toBe('coding');
+  });
+
+  it('lazily hydrates unhydrated threads on selection, shows loading state, and ignores stale responses', async () => {
+    const threadA = makeThread({
+      id: 'thr_a',
+      title: 'Thread A',
+      agentId: 'weather',
+      turnCount: 1,
+      messagesLoaded: false,
+      messages: [],
+    });
+    const threadB = makeThread({
+      id: 'thr_b',
+      title: 'Thread B',
+      agentId: 'coding',
+      turnCount: 1,
+      messagesLoaded: false,
+      messages: [],
+    });
+
+    let resolveA: (value: ThreadRecord) => void = () => {};
+    let resolveB: (value: ThreadRecord) => void = () => {};
+    const fetchThreadById = vi.fn((id: string) => {
+      if (id === 'thr_a') {
+        return new Promise<ThreadRecord>((resolve) => {
+          resolveA = resolve;
+        });
+      }
+      return new Promise<ThreadRecord>((resolve) => {
+        resolveB = resolve;
+      });
+    });
+
+    const threadsApi = makeThreadsApi({
+      fetchThreads: vi.fn().mockResolvedValue([threadA, threadB]),
+      fetchThreadById,
+    });
+
+    const { result } = renderHook(() =>
+      useThreadTurnController({
+        threadsApi,
+        chatApi: {
+          async *streamChatTurn() {
+            // unused
+          },
+        },
+        identity: mockIdentity,
+        activeModel: mockModel,
+        compatibilityIssue: null,
+        toggles: { webSearch: false, rag: false, voiceAutoSpeak: false },
+        activeRagDocIds: [],
+        pendingAttachments: [],
+        geoLocation: null,
+        draftPrompt: '',
+        setDraftPrompt: vi.fn(),
+        clearPendingAttachments: vi.fn(),
+      }),
+    );
+
+    await waitFor(() => expect(result.current.threads).toHaveLength(2));
+    expect(result.current.isThreadLoading).toBe(false);
+
+    // Select Thread A -> triggers fetchThreadById('thr_a') and sets loading
+    act(() => {
+      result.current.handleSelectThread('thr_a');
+    });
+    expect(fetchThreadById).toHaveBeenCalledWith('thr_a');
+    expect(result.current.isThreadLoading).toBe(true);
+
+    // Rapidly switch to Thread B before Thread A resolves
+    act(() => {
+      result.current.handleSelectThread('thr_b');
+    });
+    expect(fetchThreadById).toHaveBeenCalledWith('thr_b');
+    expect(result.current.activeThreadId).toBe('thr_b');
+    expect(result.current.isThreadLoading).toBe(true);
+
+    // Thread B resolves first
+    await act(async () => {
+      resolveB(
+        makeThread({
+          id: 'thr_b',
+          title: 'Thread B',
+          agentId: 'coding',
+          messagesLoaded: true,
+          messages: [
+            {
+              id: 'turn_b1',
+              role: 'user',
+              content: 'Message B',
+              timestamp: '2026-12-01T10:00:00Z',
+            },
+          ],
+        }),
+      );
+    });
+
+    expect(result.current.isThreadLoading).toBe(false);
+    expect(result.current.activeThread?.id).toBe('thr_b');
+    expect(result.current.activeThread?.messagesLoaded).toBe(true);
+    expect(result.current.activeThread?.messages[0].content).toBe('Message B');
+
+    // Stale Thread A resolves later -> must be ignored
+    await act(async () => {
+      resolveA(
+        makeThread({
+          id: 'thr_a',
+          title: 'Thread A',
+          agentId: 'weather',
+          messagesLoaded: true,
+          messages: [
+            {
+              id: 'turn_a1',
+              role: 'user',
+              content: 'Stale Message A',
+              timestamp: '2026-12-01T10:00:00Z',
+            },
+          ],
+        }),
+      );
+    });
+
+    expect(result.current.activeThread?.id).toBe('thr_b');
+    expect(result.current.threads.find((t) => t.id === 'thr_a')?.messagesLoaded).toBe(false);
+
+    // Re-selecting already-hydrated Thread B does NOT call fetchThreadById again
+    act(() => {
+      result.current.handleSelectThread('thr_b');
+    });
+    expect(fetchThreadById).toHaveBeenCalledTimes(2);
+    expect(result.current.isThreadLoading).toBe(false);
+  });
+
+  it('preserves already-hydrated messages and messagesLoaded across sidebar refreshes and ?q= searches', async () => {
+    const summaryInitial = makeThread({
+      id: 'thr_1',
+      title: 'Initial Summary',
+      turnCount: 2,
+      lastMessagePreview: 'Old preview',
+      messagesLoaded: false,
+      messages: [],
+    });
+    const hydratedThread = makeThread({
+      id: 'thr_1',
+      title: 'Initial Summary',
+      turnCount: 2,
+      lastMessagePreview: 'Old preview',
+      messagesLoaded: true,
+      messages: [
+        {
+          id: 'turn_1',
+          role: 'user',
+          content: 'Hydrated question',
+          timestamp: '2026-12-01T10:00:00Z',
+        },
+        {
+          id: 'turn_2',
+          role: 'assistant',
+          content: 'Hydrated answer',
+          timestamp: '2026-12-01T10:00:05Z',
+        },
+      ],
+    });
+    const summaryFromSearch = makeThread({
+      id: 'thr_1',
+      title: 'Updated via Summary',
+      isPinned: true,
+      turnCount: 3,
+      lastMessagePreview: 'New search preview',
+      messagesLoaded: false,
+      messages: [],
+    });
+    const summaryFromRefresh = makeThread({
+      id: 'thr_1',
+      title: 'Refreshed Title',
+      isPinned: true,
+      turnCount: 3,
+      lastMessagePreview: 'Refreshed preview',
+      messagesLoaded: false,
+      messages: [],
+    });
+
+    const fetchThreadsMock = vi
+      .fn()
+      .mockResolvedValueOnce([summaryInitial])
+      .mockResolvedValueOnce([summaryFromSearch])
+      .mockResolvedValueOnce([summaryFromRefresh]);
+
+    const threadsApi = makeThreadsApi({
+      fetchThreads: fetchThreadsMock,
+      fetchThreadById: vi.fn().mockResolvedValue(hydratedThread),
+    });
+
+    const { result } = renderHook(() =>
+      useThreadTurnController({
+        threadsApi,
+        chatApi: {
+          async *streamChatTurn() {
+            // unused
+          },
+        },
+        identity: mockIdentity,
+        activeModel: mockModel,
+        compatibilityIssue: null,
+        toggles: { webSearch: false, rag: false, voiceAutoSpeak: false },
+        activeRagDocIds: [],
+        pendingAttachments: [],
+        geoLocation: null,
+        draftPrompt: '',
+        setDraftPrompt: vi.fn(),
+        clearPendingAttachments: vi.fn(),
+      }),
+    );
+
+    await waitFor(() => expect(result.current.threads).toHaveLength(1));
+
+    // Hydrate thr_1 by selecting it
+    await act(async () => {
+      result.current.handleSelectThread('thr_1');
+    });
+    await waitFor(() => expect(result.current.activeThread?.messagesLoaded).toBe(true));
+    expect(result.current.activeThread?.messages).toHaveLength(2);
+
+    // Trigger ?q= search
+    act(() => {
+      result.current.setSearchQuery('outbox');
+    });
+
+    await waitFor(() => expect(fetchThreadsMock).toHaveBeenCalledWith('outbox'));
+    await waitFor(() => expect(result.current.threads[0].title).toBe('Updated via Summary'));
+
+    expect(result.current.threads[0].isPinned).toBe(true);
+    expect(result.current.threads[0].turnCount).toBe(3);
+    expect(result.current.threads[0].lastMessagePreview).toBe('New search preview');
+    expect(result.current.threads[0].messagesLoaded).toBe(true);
+    expect(result.current.threads[0].messages).toHaveLength(2);
+    expect(result.current.threads[0].messages[1].content).toBe('Hydrated answer');
+
+    // Trigger explicit sidebar refresh
+    await act(async () => {
+      await result.current.refreshThreads();
+    });
+
+    expect(result.current.threads[0].title).toBe('Refreshed Title');
+    expect(result.current.threads[0].lastMessagePreview).toBe('Refreshed preview');
+    expect(result.current.threads[0].messagesLoaded).toBe(true);
+    expect(result.current.threads[0].messages).toHaveLength(2);
   });
 });
