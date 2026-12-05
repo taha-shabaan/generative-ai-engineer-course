@@ -392,7 +392,7 @@ class FanOutIdempotencyAndDeadLetterTests(TestCase):
             payload={'thread_id': 'thr_retry', 'owner_id': 'usr_1', 's3_targets': ['b.png']},
         )
 
-        from unittest.mock import MagicMock, patch
+        from unittest.mock import MagicMock
 
         with temporary_consumer('agents.thread.deleted', 's3_cleanup', _flaky_handler):
             scope_mock = MagicMock()

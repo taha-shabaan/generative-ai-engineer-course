@@ -19,3 +19,4 @@ redis
 celery
 boto3
 cryptography
+ruff

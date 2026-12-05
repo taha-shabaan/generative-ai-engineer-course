@@ -1,16 +1,18 @@
 import json
-import os
-import time
 import uuid
 
 from django.conf import settings
-from django.db.models import Q
 from django.http import StreamingHttpResponse
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from ai_engine.workspace import (
+    append_google_sheet_row,
+    read_google_sheet,
+    write_google_sheet_rows,
+)
 from agents import multimodal
 from agents.budget import (
     build_budget_snapshot,
@@ -24,11 +26,10 @@ from agents.commands import (
     ThreadNotFoundError,
     UpdateThreadCommand,
 )
-from agents.models import Attachment, HubUser, RagDocument, Run, Thread, Turn
+from agents.models import HubUser, Run, Thread, Turn
 from agents.observability import (
     check_postgres_health,
     check_redis_health,
-    sanitize_payload,
 )
 from agents.view_services import (
     enqueue_bulk_email_report,
@@ -844,7 +845,7 @@ class SheetsWorkspaceView(APIView):
         hub_user, signed_cookie = resolve_or_create_visitor(request)
         data = request.data if isinstance(request.data, dict) else {}
         raw_row = data.get('row') if isinstance(data.get('row'), dict) else data
-        cleaned_list = _sanitize_sheet_rows([raw_row]) if isinstance(raw_row, dict) else None
+        cleaned_list = sanitize_sheet_rows([raw_row]) if isinstance(raw_row, dict) else None
         if not cleaned_list:
             return _error_response(
                 code='INVALID_SHEET_ROW',

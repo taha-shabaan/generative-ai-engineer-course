@@ -11,7 +11,6 @@ from agents.commands import (
     CreateThreadCommand,
     DeleteThreadCommand,
     ImmutableAgentBindingError,
-    InvalidAgentError,
     InvalidTitleError,
     ThreadNotFoundError,
     UpdateThreadCommand,
@@ -20,9 +19,7 @@ from agents.events.bus import (
     ConsumeStatus,
     EventBus,
     PermanentEventError,
-    TransientEventError,
     consume_outbox_event,
-    use_eager_event_bus,
 )
 from agents.models import (
     Attachment,

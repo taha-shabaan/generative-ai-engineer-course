@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any
 
 from celery import shared_task
-from django.db import connection, transaction
+from django.db import connection
 from django.db.models import Count, Sum
 from django.utils import timezone
 
@@ -18,13 +18,11 @@ from agents import observability, storage as media_storage
 from agents.budget import sync_daily_spend_counters, sync_fx_rates_to_cache
 from agents.models import (
     LANGGRAPH_CHECKPOINT_TABLES,
-    Attachment,
     DailyCostRollup,
     HubUser,
     RagDocument,
     Run,
     Thread,
-    purge_langgraph_checkpoints,
 )
 from agents.observability import bind_run_context, clear_run_context
 from agents.vector_store import extract_document_chunks, get_vector_store

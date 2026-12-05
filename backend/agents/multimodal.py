@@ -1,7 +1,6 @@
 import base64
 from collections import OrderedDict
 import html
-import os
 import re
 import threading
 import uuid
@@ -13,16 +12,9 @@ import httpx
 from agents import storage as media_storage
 from agents.models import Attachment, HubUser
 from ai_engine.multimodal import (
-    GoogleImagenProvider,
     IMAGE_PROVIDER_MODELS,
     ImageProvider,
-    OpenAiImageProvider,
-    SpeechTranscriber,
-    SttUnavailableError,
-    WhisperSpeechTranscriber,
-    get_configured_image_provider,
     get_image_provider,
-    transcribe_audio,
 )
 
 _IMAGE_PROVIDER_MODELS = IMAGE_PROVIDER_MODELS

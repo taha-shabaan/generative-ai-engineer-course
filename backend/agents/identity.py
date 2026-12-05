@@ -16,7 +16,7 @@ from django.db.models import F
 from django.utils import timezone
 
 from agents.commands import MergeGuestThreadsCommand
-from agents.models import HubUser, Thread
+from agents.models import HubUser
 
 VISITOR_COOKIE_NAME = 'hub_visitor_id'
 VISITOR_COOKIE_MAX_AGE = 30 * 24 * 60 * 60  # 30 days

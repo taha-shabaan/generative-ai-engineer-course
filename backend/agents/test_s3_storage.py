@@ -1,7 +1,7 @@
 from unittest.mock import MagicMock, patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase
 from pydantic import ValidationError
 from rest_framework.test import APITestCase
 

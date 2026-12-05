@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+staged_files=$(git diff --cached --name-only --diff-filter=ACM)
+[ -z "$staged_files" ] && exit 0
+
+if echo "$staged_files" | grep -q '^backend/'; then
+  echo "[pre-commit] Running backend ruff + Django check..."
+  ./.venv/bin/ruff check backend/agents backend/ai_engine
+  ./.venv/bin/python backend/manage.py check
+fi
+
+if echo "$staged_files" | grep -q '^frontend/'; then
+  echo "[pre-commit] Running frontend typecheck + lint..."
+  (cd frontend && npx tsc --noEmit && npm run lint)
+fi

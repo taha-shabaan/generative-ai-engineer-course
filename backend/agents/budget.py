@@ -16,7 +16,6 @@ import structlog
 from django.conf import settings
 from django.core.cache import cache
 
-from ai_engine.llm import is_local_zero_cost_profile as is_local_zero_cost_model
 
 _logger = structlog.get_logger('agents.budget')
 
