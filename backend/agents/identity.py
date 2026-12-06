@@ -15,7 +15,7 @@ from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 
-from agents.models import HubUser, Thread
+from agents.models import HubUser, RagDocument, Thread, WorkspaceSheet
 
 VISITOR_COOKIE_NAME = 'hub_visitor_id'
 VISITOR_COOKIE_MAX_AGE = 30 * 24 * 60 * 60  # 30 days
@@ -202,6 +202,25 @@ def verify_supabase_jwt(
     return claims
 
 
+def _transfer_workspace_sheet(guest_user: HubUser, oauth_user: HubUser) -> None:
+    """Transfer guest WorkspaceSheet to oauth_user; most recently updated wins on conflict."""
+    guest_sheet = WorkspaceSheet.objects.filter(owner=guest_user).first()
+    if guest_sheet is None:
+        return
+
+    oauth_sheet = WorkspaceSheet.objects.filter(owner=oauth_user).first()
+    if oauth_sheet is None:
+        WorkspaceSheet.objects.filter(pk=guest_sheet.pk).update(owner=oauth_user)
+        return
+
+    if guest_sheet.updated_at >= oauth_sheet.updated_at:
+        oauth_sheet.sheet_name = guest_sheet.sheet_name
+        oauth_sheet.rows = guest_sheet.rows
+        oauth_sheet.save(update_fields=['sheet_name', 'rows', 'updated_at'])
+
+    guest_sheet.delete()
+
+
 def authenticate_and_merge_oauth(request, token: str) -> Tuple[HubUser, int]:
     """
     Verify Supabase Auth JWT, link/create the OAuth HubUser, and idempotently
@@ -257,6 +276,8 @@ def authenticate_and_merge_oauth(request, token: str) -> Tuple[HubUser, int]:
                 ).first()
                 if guest_user is not None and guest_user.id != oauth_user.id:
                     merged_count = Thread.objects.filter(owner=guest_user).update(owner=oauth_user)
+                    RagDocument.objects.filter(owner=guest_user).update(owner=oauth_user)
+                    _transfer_workspace_sheet(guest_user, oauth_user)
                     guest_user.delete()
 
     return oauth_user, merged_count
