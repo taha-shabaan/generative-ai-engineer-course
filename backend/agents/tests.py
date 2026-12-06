@@ -357,10 +357,15 @@ class GoogleOAuthAndGuestMergeTests(APITestCase):
         self.assertEqual(update_resp.json()['rows'], updated_rows)
 
         # Transferred RagDocument is owned by the OAuth user and still retrievable
+        oauth_user = HubUser.objects.get(oauth_sub='google-oauth-merge-ws-rag-1')
         self.assertTrue(
-            RagDocument.objects.filter(id=doc_id, owner__oauth_sub='google-oauth-merge-ws-rag-1').exists()
+            RagDocument.objects.filter(id=doc_id, owner=oauth_user).exists()
         )
-        chunks = retrieve_rag_context('vector indexing OAuth merge', attachment_ids=[doc_id])
+        chunks = retrieve_rag_context(
+            'vector indexing OAuth merge',
+            attachment_ids=[doc_id],
+            owner=oauth_user,
+        )
         self.assertGreater(len(chunks), 0)
         self.assertEqual(chunks[0]['source'], 'guest-knowledge.pdf')
 
