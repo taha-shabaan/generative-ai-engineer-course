@@ -17,6 +17,7 @@ from agents.model_catalog import (
     get_models_catalog,
 )
 from agents.models import HubUser, Thread, Turn
+from agents.multimodal import get_uploaded_attachment
 
 
 class TurnValidationError(Exception):
@@ -148,16 +149,17 @@ class TurnRunner:
             else []
         )
 
+        toggles = payload.get('toggles') if isinstance(payload.get('toggles'), dict) else {}
+        location = payload.get('location') if isinstance(payload.get('location'), dict) else None
+
         model_id = str(payload.get('model_id') or payload.get('model_profile_id') or '').strip()
         catalog = self._catalog_provider()
         model_profile, suggested_fallback = self._validate_model_profile(
             catalog=catalog,
             model_id=model_id,
             agent_id=agent_id,
+            attachment_ids=attachment_ids,
         )
-
-        toggles = payload.get('toggles') if isinstance(payload.get('toggles'), dict) else {}
-        location = payload.get('location') if isinstance(payload.get('location'), dict) else None
 
         if thread is None:
             thread = Thread.objects.create(
@@ -230,6 +232,7 @@ class TurnRunner:
                 toggles=prepared.toggles,
                 location=prepared.location,
                 attachment_ids=prepared.attachment_ids,
+                owner=prepared.thread.owner,
             ):
                 event_type = event.get('type')
                 if event_type == 'token.delta':
@@ -291,14 +294,21 @@ class TurnRunner:
         catalog: dict[str, Any],
         model_id: str,
         agent_id: str,
+        attachment_ids: list[str] | None = None,
     ) -> tuple[dict[str, Any], str | None]:
         cloud_map = {m['id']: m for m in catalog['cloud']}
         local_map = {m['id']: m for m in catalog['local']}
         local_status = catalog['local_runtime']['status']
 
+        has_image_attachment = any(
+            (att := get_uploaded_attachment(att_id)) is not None
+            and str(att.get('mime_type', '')).startswith('image/')
+            for att_id in (attachment_ids or [])
+        )
+
         reqs = get_agent_requirements(agent_id)
         requires_tools = reqs['tools']
-        requires_vision = reqs['vision']
+        requires_vision = reqs['vision'] or has_image_attachment
         suggested_fallback = find_suggested_fallback(
             catalog,
             requires_tools=requires_tools,
@@ -347,11 +357,14 @@ class TurnRunner:
             missing_caps.append('vision')
 
         if missing_caps:
+            reason_parts = [f'the {agent_id} agent']
+            if has_image_attachment:
+                reason_parts.append('image attachment(s)')
             raise TurnValidationError(
                 code='CAPABILITY_MISMATCH',
                 message=(
                     f"Model '{model_profile['name']}' lacks required capability "
-                    f"({', '.join(missing_caps)}) for the {agent_id} agent."
+                    f"({', '.join(missing_caps)}) for {' and '.join(reason_parts)}."
                 ),
                 status=400,
                 suggested_fallback_model_id=suggested_fallback,

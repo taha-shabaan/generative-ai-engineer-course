@@ -4,6 +4,8 @@ from unittest.mock import MagicMock, patch
 from django.core.files.uploadedfile import SimpleUploadedFile
 from rest_framework.test import APITestCase
 
+from agents.models import HubUser, Thread, Turn
+
 _PNG_HEADER = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde'
 
 
@@ -116,6 +118,39 @@ class ChatMultimodalInputsTests(APITestCase):
         self.assertEqual(last_human.content[0]['text'], 'Analyze this meal')
         self.assertEqual(last_human.content[1]['type'], 'image_url')
         self.assertTrue(last_human.content[1]['image_url']['url'].startswith('data:image/png;base64,'))
+
+    def test_chat_rejects_image_attachment_with_non_vision_model_before_run_or_quota(self):
+        uploaded = SimpleUploadedFile('diagram.png', _PNG_HEADER, content_type='image/png')
+        upload_resp = self.client.post('/api/upload', {'file': uploaded}, format='multipart')
+        self.assertEqual(upload_resp.status_code, 201)
+        att_id = upload_resp.json()['id']
+
+        with patch.dict(
+            'os.environ',
+            {'GEMINI_API_KEY': 'test-gemini-key', 'GROQ_API_KEY': 'test-groq-key'},
+            clear=False,
+        ):
+            response = self.client.post(
+                '/api/chat',
+                data=json.dumps(
+                    {
+                        'agent_id': 'coding',
+                        'model_id': 'groq-llama-3.3-70b',
+                        'message': 'Explain this architecture diagram',
+                        'toggles': {'web_search': False, 'rag': False, 'voice_auto_speak': False},
+                        'attachment_ids': [att_id],
+                    }
+                ),
+                content_type='application/json',
+            )
+
+        self.assertEqual(response.status_code, 400)
+        data = response.json()
+        self.assertEqual(data['code'], 'CAPABILITY_MISMATCH')
+        self.assertEqual(data['suggested_fallback_model_id'], 'gemini-2.5-flash')
+        self.assertEqual(Thread.objects.count(), 0)
+        self.assertEqual(Turn.objects.count(), 0)
+        self.assertEqual(HubUser.objects.filter(turns_used_24h__gt=0).count(), 0)
 
 
 class ImageGenerationProviderTests(APITestCase):

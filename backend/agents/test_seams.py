@@ -168,12 +168,55 @@ class VectorStoreSeamTests(TestCase):
         results = adapter.retrieve(
             'hybrid retrieval latency pgvector',
             attachment_ids=[str(doc.id)],
+            owner=self.hub_user,
             max_chunks=2,
         )
         self.assertEqual(len(results), 2)
         self.assertIn('pgvector HNSW', results[0]['content'])
         self.assertEqual(results[0]['source'], 'architecture.pdf')
         self.assertEqual(results[0]['vector_store'], 'pgvector')
+
+    def test_pgvector_adapter_retrieve_scopes_to_owner_and_fails_closed(self):
+        from agents.models import HubUser
+        from agents.vector_store import get_vector_store
+
+        adapter = get_vector_store('pgvector')
+        other_user = HubUser.objects.create(
+            owner_type=HubUser.OWNER_PUBLIC,
+            visitor_id=f'vis_{uuid.uuid4().hex}',
+        )
+
+        own_doc = adapter.index_document(
+            owner=self.hub_user,
+            name='own.pdf',
+            pages=1,
+            size_label='4 KB',
+            chunks=['Owner alpha secret roadmap for Q4 launch.'],
+        )
+        foreign_doc = adapter.index_document(
+            owner=other_user,
+            name='foreign.pdf',
+            pages=1,
+            size_label='4 KB',
+            chunks=['Foreign beta confidential roadmap for Q4 launch.'],
+        )
+
+        scoped_results = adapter.retrieve(
+            'roadmap Q4 launch',
+            attachment_ids=[str(own_doc.id), str(foreign_doc.id)],
+            owner=self.hub_user,
+            max_chunks=5,
+        )
+        self.assertEqual(len(scoped_results), 1)
+        self.assertEqual(scoped_results[0]['source'], 'own.pdf')
+        self.assertIn('Owner alpha', scoped_results[0]['content'])
+
+        unscoped_results = adapter.retrieve(
+            'roadmap Q4 launch',
+            attachment_ids=[str(own_doc.id), str(foreign_doc.id)],
+            max_chunks=5,
+        )
+        self.assertEqual(unscoped_results, [])
 
     def test_extract_document_chunks_handles_text_fallback(self):
         from agents.vector_store import extract_document_chunks

@@ -30,9 +30,10 @@ class VectorStoreAdapter(Protocol):
         query: str,
         *,
         attachment_ids: list[str] | None = None,
+        owner: HubUser | None = None,
         max_chunks: int = 3,
     ) -> list[dict[str, str]]:
-        """Return ranked chunks matching the query for the given document IDs."""
+        """Return ranked chunks matching the query for the given document IDs owned by owner."""
         ...
 
 
@@ -101,9 +102,10 @@ class PgVectorAdapter:
         query: str,
         *,
         attachment_ids: list[str] | None = None,
+        owner: HubUser | None = None,
         max_chunks: int = 3,
     ) -> list[dict[str, str]]:
-        if not query.strip() or not attachment_ids:
+        if not query.strip() or not attachment_ids or owner is None:
             return []
 
         valid_ids: list[uuid.UUID] = []
@@ -120,7 +122,7 @@ class PgVectorAdapter:
         scored_chunks: list[tuple[int, int, dict[str, str]]] = []
         order_idx = 0
 
-        for doc in RagDocument.objects.filter(id__in=valid_ids):
+        for doc in RagDocument.objects.filter(id__in=valid_ids, owner=owner):
             doc_chunks = doc.content_chunks if isinstance(doc.content_chunks, list) else []
             for chunk in doc_chunks:
                 text = str(chunk).strip()

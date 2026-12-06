@@ -281,6 +281,168 @@ class GoogleOAuthAndGuestMergeTests(APITestCase):
         self.assertEqual(HubUser.objects.filter(oauth_sub='google-oauth-sub-123').count(), 1)
         self.assertEqual(Thread.objects.filter(owner__oauth_sub='google-oauth-sub-123').count(), 2)
 
+    def test_google_oauth_merge_transfers_workspace_sheet_and_rag_documents(self):
+        import time
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from agents.capabilities import retrieve_rag_context
+        from agents.models import RagDocument
+
+        # Guest creates a thread, customizes WorkspaceSheet, and uploads a RAG PDF
+        t1 = self.client.post('/api/threads', {'agent_id': 'sheets', 'title': 'Guest Sheet Thread'}, format='json')
+        self.assertEqual(t1.status_code, 201)
+
+        custom_rows = [
+            {
+                'id': 1,
+                'service': 'Guest Custom Service',
+                'category': 'AI',
+                'monthly': '$42',
+                'status': 'Active',
+            }
+        ]
+        put_resp = self.client.put(
+            '/api/sheets',
+            {'sheet_name': 'Guest_Merged_Sheet', 'rows': custom_rows},
+            format='json',
+        )
+        self.assertEqual(put_resp.status_code, 200)
+
+        pdf_bytes = (
+            b'%PDF-1.4\n'
+            b'Guest sandbox knowledge about vector indexing must survive OAuth merge.\n'
+            b'%%EOF\n'
+        )
+        pdf_file = SimpleUploadedFile('guest-knowledge.pdf', pdf_bytes, content_type='application/pdf')
+        upload_resp = self.client.post('/api/rag/upload', {'file': pdf_file})
+        self.assertEqual(upload_resp.status_code, 201)
+        doc_id = upload_resp.json()['id']
+
+        jwt_secret = 'test-supabase-jwt-secret-32-bytes-minimum'
+        token = self._make_hs256_jwt(
+            {
+                'sub': 'google-oauth-merge-ws-rag-1',
+                'email': 'ws-rag@example.com',
+                'exp': int(time.time()) + 3600,
+            },
+            jwt_secret,
+        )
+        with override_settings(SUPABASE_JWT_SECRET=jwt_secret):
+            oauth_resp = self.client.post('/api/auth/oauth', {'access_token': token}, format='json')
+        self.assertEqual(oauth_resp.status_code, 200)
+
+        # Transferred WorkspaceSheet is readable and updatable by the OAuth user
+        sheet_resp = self.client.get('/api/sheets')
+        self.assertEqual(sheet_resp.status_code, 200)
+        self.assertEqual(sheet_resp.json()['mode'], 'oauth')
+        self.assertEqual(sheet_resp.json()['sheet_name'], 'Guest_Merged_Sheet')
+        self.assertEqual(sheet_resp.json()['rows'], custom_rows)
+
+        updated_rows = custom_rows + [
+            {
+                'id': 2,
+                'service': 'OAuth Added Service',
+                'category': 'Storage',
+                'monthly': '$15',
+                'status': 'Review',
+            }
+        ]
+        update_resp = self.client.put(
+            '/api/sheets',
+            {'sheet_name': 'Guest_Merged_Sheet', 'rows': updated_rows},
+            format='json',
+        )
+        self.assertEqual(update_resp.status_code, 200)
+        self.assertEqual(update_resp.json()['rows'], updated_rows)
+
+        # Transferred RagDocument is owned by the OAuth user and still retrievable
+        oauth_user = HubUser.objects.get(oauth_sub='google-oauth-merge-ws-rag-1')
+        self.assertTrue(
+            RagDocument.objects.filter(id=doc_id, owner=oauth_user).exists()
+        )
+        chunks = retrieve_rag_context(
+            'vector indexing OAuth merge',
+            attachment_ids=[doc_id],
+            owner=oauth_user,
+        )
+        self.assertGreater(len(chunks), 0)
+        self.assertEqual(chunks[0]['source'], 'guest-knowledge.pdf')
+
+    def test_google_oauth_merge_resolves_conflicting_workspace_sheets_deterministically(self):
+        import time
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from agents.models import WorkspaceSheet
+
+        jwt_secret = 'test-supabase-jwt-secret-32-bytes-minimum'
+        oauth_sub = 'google-oauth-conflict-sheet-1'
+        token = self._make_hs256_jwt(
+            {
+                'sub': oauth_sub,
+                'email': 'conflict@example.com',
+                'exp': int(time.time()) + 3600,
+            },
+            jwt_secret,
+        )
+
+        # Case A: Existing OAuth user has an older sheet; Guest has a newer sheet -> Guest sheet wins
+        oauth_user = HubUser.objects.create(
+            owner_type=HubUser.OWNER_OAUTH,
+            oauth_sub=oauth_sub,
+            email='conflict@example.com',
+        )
+        older_oauth_rows = [{'id': 1, 'service': 'Old OAuth', 'category': 'AI', 'monthly': '$10', 'status': 'Active'}]
+        oauth_sheet = WorkspaceSheet.objects.create(
+            owner=oauth_user,
+            sheet_name='OAuth_Older_Sheet',
+            rows=older_oauth_rows,
+        )
+        WorkspaceSheet.objects.filter(pk=oauth_sheet.pk).update(
+            updated_at=timezone.now() - timedelta(hours=2)
+        )
+
+        newer_guest_rows = [{'id': 1, 'service': 'New Guest', 'category': 'AI', 'monthly': '$99', 'status': 'Active'}]
+        put_resp = self.client.put(
+            '/api/sheets',
+            {'sheet_name': 'Guest_Newer_Sheet', 'rows': newer_guest_rows},
+            format='json',
+        )
+        self.assertEqual(put_resp.status_code, 200)
+
+        with override_settings(SUPABASE_JWT_SECRET=jwt_secret):
+            oauth_resp = self.client.post('/api/auth/oauth', {'access_token': token}, format='json')
+        self.assertEqual(oauth_resp.status_code, 200)
+
+        sheet_resp = self.client.get('/api/sheets')
+        self.assertEqual(sheet_resp.status_code, 200)
+        self.assertEqual(sheet_resp.json()['sheet_name'], 'Guest_Newer_Sheet')
+        self.assertEqual(sheet_resp.json()['rows'], newer_guest_rows)
+
+        # Case B: OAuth user has a newer sheet; a new Guest has an older sheet -> OAuth sheet wins
+        self.client.post('/api/auth/logout')
+        older_guest_rows = [{'id': 1, 'service': 'Stale Guest', 'category': 'AI', 'monthly': '$1', 'status': 'Review'}]
+        put_old_guest = self.client.put(
+            '/api/sheets',
+            {'sheet_name': 'Guest_Older_Sheet', 'rows': older_guest_rows},
+            format='json',
+        )
+        self.assertEqual(put_old_guest.status_code, 200)
+        WorkspaceSheet.objects.filter(sheet_name='Guest_Older_Sheet').update(
+            updated_at=timezone.now() - timedelta(hours=5)
+        )
+
+        with override_settings(SUPABASE_JWT_SECRET=jwt_secret):
+            oauth_resp_2 = self.client.post('/api/auth/oauth', {'access_token': token}, format='json')
+        self.assertEqual(oauth_resp_2.status_code, 200)
+
+        sheet_resp_2 = self.client.get('/api/sheets')
+        self.assertEqual(sheet_resp_2.status_code, 200)
+        self.assertEqual(sheet_resp_2.json()['sheet_name'], 'Guest_Newer_Sheet')
+        self.assertEqual(sheet_resp_2.json()['rows'], newer_guest_rows)
+
     def test_google_oauth_rejects_invalid_or_expired_jwt(self):
         with override_settings(SUPABASE_JWT_SECRET='test-supabase-jwt-secret-32-bytes-minimum'):
             bad_resp = self.client.post(
