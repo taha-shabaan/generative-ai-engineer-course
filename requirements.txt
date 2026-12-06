@@ -1,3 +1,6 @@
 langchain
 langchain-google-genai
 python-dotenv
+gspread
+langgraph
+google-api-python-client
