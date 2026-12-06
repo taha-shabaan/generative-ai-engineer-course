@@ -6,6 +6,18 @@ from rest_framework.test import APITestCase
 from agents.models import HubUser, Thread, Turn
 
 
+class _StubLlm:
+    """Minimal streaming LLM stub that records message batches passed to `stream`."""
+
+    def __init__(self, reply: str = 'Stub reply.') -> None:
+        self.reply = reply
+        self.captured_messages: list[list[object]] = []
+
+    def stream(self, messages):
+        self.captured_messages.append(list(messages))
+        yield type('Chunk', (), {'content': self.reply})()
+
+
 class ChatEndpointTests(APITestCase):
     def test_preflight_rejects_capability_mismatch_with_400_and_fallback(self):
         with patch.dict(
@@ -408,12 +420,7 @@ class ChatEndpointTests(APITestCase):
         from django.core.files.uploadedfile import SimpleUploadedFile
         from rest_framework.test import APIClient
 
-        captured_messages = []
-
-        class StubLlm:
-            def stream(self, messages):
-                captured_messages.append(list(messages))
-                yield type('Chunk', (), {'content': 'Grounded reply.'})()
+        stub_llm = _StubLlm(reply='Grounded reply.')
 
         client_a = APIClient()
         client_b = APIClient()
@@ -430,7 +437,7 @@ class ChatEndpointTests(APITestCase):
         self.assertEqual(upload_resp.status_code, 201)
         doc_a_id = upload_resp.json()['id']
 
-        with patch('agents.llm_factory.create_chat_model', return_value=StubLlm()):
+        with patch('agents.llm_factory.create_chat_model', return_value=stub_llm):
             # Thread 1 for Guest A
             resp_t1 = client_a.post(
                 '/api/chat',
@@ -445,7 +452,7 @@ class ChatEndpointTests(APITestCase):
             )
             body_t1 = b''.join(resp_t1.streaming_content).decode('utf-8')
             self.assertEqual(resp_t1.status_code, 200)
-            self.assertIn('TITAN-774', captured_messages[-1][0].content)
+            self.assertIn('TITAN-774', stub_llm.captured_messages[-1][0].content)
             self.assertIn('"kind": "rag_doc"', body_t1)
 
             # Thread 2 (new thread) for Guest A referencing the same doc_a_id
@@ -462,7 +469,7 @@ class ChatEndpointTests(APITestCase):
             )
             body_t2 = b''.join(resp_t2.streaming_content).decode('utf-8')
             self.assertEqual(resp_t2.status_code, 200)
-            self.assertIn('TITAN-774', captured_messages[-1][0].content)
+            self.assertIn('TITAN-774', stub_llm.captured_messages[-1][0].content)
             self.assertIn('"kind": "rag_doc"', body_t2)
 
             # Foreign Guest B referencing Guest A's doc_a_id must receive no chunks
@@ -479,7 +486,7 @@ class ChatEndpointTests(APITestCase):
             )
             body_b = b''.join(resp_b.streaming_content).decode('utf-8')
             self.assertEqual(resp_b.status_code, 200)
-            self.assertNotIn('TITAN-774', captured_messages[-1][0].content)
+            self.assertNotIn('TITAN-774', stub_llm.captured_messages[-1][0].content)
             self.assertNotIn('"kind": "rag_doc"', body_b)
 
     def test_chat_rag_retrieval_isolates_authenticated_visitor_identity(self):
@@ -490,12 +497,7 @@ class ChatEndpointTests(APITestCase):
         from agents.identity import OAUTH_SESSION_COOKIE_NAME, sign_oauth_session
         from agents.models import HubUser, RagDocument
 
-        captured_messages = []
-
-        class StubLlm:
-            def stream(self, messages):
-                captured_messages.append(list(messages))
-                yield type('Chunk', (), {'content': 'Authenticated reply.'})()
+        stub_llm = _StubLlm(reply='Authenticated reply.')
 
         oauth_user_1 = HubUser.objects.create(
             owner_type=HubUser.OWNER_OAUTH,
@@ -531,7 +533,7 @@ class ChatEndpointTests(APITestCase):
         auth_client = APIClient()
         auth_client.cookies[OAUTH_SESSION_COOKIE_NAME] = sign_oauth_session(str(oauth_user_1.id))
 
-        with patch('agents.llm_factory.create_chat_model', return_value=StubLlm()):
+        with patch('agents.llm_factory.create_chat_model', return_value=stub_llm):
             resp = auth_client.post(
                 '/api/chat',
                 {
@@ -546,7 +548,7 @@ class ChatEndpointTests(APITestCase):
             b''.join(resp.streaming_content)
 
         self.assertEqual(resp.status_code, 200)
-        system_content = captured_messages[-1][0].content
+        system_content = stub_llm.captured_messages[-1][0].content
         self.assertIn('OMEGA-111', system_content)
         self.assertNotIn('SIGMA-222', system_content)
         self.assertNotIn('DELTA-333', system_content)

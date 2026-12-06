@@ -1,12 +1,17 @@
+from __future__ import annotations
+
 import os
 from collections.abc import Iterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from agents import multimodal
 from agents.capabilities import run_pre_llm_enrichment
+
+if TYPE_CHECKING:
+    from agents.models import HubUser
 
 _PROVIDER_BASE_URLS: dict[str, str] = {
     'Groq': 'https://api.groq.com/openai/v1',
@@ -97,7 +102,7 @@ def stream_chat_completion(
     toggles: dict[str, Any],
     location: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
-    owner: Any = None,
+    owner: HubUser | None = None,
 ) -> Iterator[dict[str, Any]]:
     """
     Stream token deltas and optional artifacts for a turn using the Pluggable LLM Factory.
