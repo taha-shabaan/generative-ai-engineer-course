@@ -403,3 +403,150 @@ class ChatEndpointTests(APITestCase):
         self.assertEqual(cloud_resp.json()['code'], 'UNKNOWN_MODEL')
         self.assertEqual(local_resp.status_code, 503)
         self.assertEqual(local_resp.json()['code'], 'LOCAL_RUNTIME_OFFLINE')
+
+    def test_chat_rag_retrieval_works_across_threads_for_same_visitor_and_excludes_foreign_docs(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from rest_framework.test import APIClient
+
+        captured_messages = []
+
+        class StubLlm:
+            def stream(self, messages):
+                captured_messages.append(list(messages))
+                yield type('Chunk', (), {'content': 'Grounded reply.'})()
+
+        client_a = APIClient()
+        client_b = APIClient()
+
+        pdf_bytes = (
+            b'%PDF-1.4\n'
+            b'Project Aurora secret launch code is TITAN-774.\n'
+            b'%%EOF\n'
+        )
+        upload_resp = client_a.post(
+            '/api/rag/upload',
+            {'file': SimpleUploadedFile('aurora.pdf', pdf_bytes, content_type='application/pdf')},
+        )
+        self.assertEqual(upload_resp.status_code, 201)
+        doc_a_id = upload_resp.json()['id']
+
+        with patch('agents.llm_factory.create_chat_model', return_value=StubLlm()):
+            # Thread 1 for Guest A
+            resp_t1 = client_a.post(
+                '/api/chat',
+                {
+                    'agent_id': 'general',
+                    'model_id': 'gemini-2.5-flash',
+                    'message': 'What is the Project Aurora launch code?',
+                    'toggles': {'web_search': False, 'rag': True, 'voice_auto_speak': False},
+                    'attachment_ids': [doc_a_id],
+                },
+                format='json',
+            )
+            body_t1 = b''.join(resp_t1.streaming_content).decode('utf-8')
+            self.assertEqual(resp_t1.status_code, 200)
+            self.assertIn('TITAN-774', captured_messages[-1][0].content)
+            self.assertIn('"kind": "rag_doc"', body_t1)
+
+            # Thread 2 (new thread) for Guest A referencing the same doc_a_id
+            resp_t2 = client_a.post(
+                '/api/chat',
+                {
+                    'agent_id': 'general',
+                    'model_id': 'gemini-2.5-flash',
+                    'message': 'Repeat the Project Aurora launch code.',
+                    'toggles': {'web_search': False, 'rag': True, 'voice_auto_speak': False},
+                    'attachment_ids': [doc_a_id],
+                },
+                format='json',
+            )
+            body_t2 = b''.join(resp_t2.streaming_content).decode('utf-8')
+            self.assertEqual(resp_t2.status_code, 200)
+            self.assertIn('TITAN-774', captured_messages[-1][0].content)
+            self.assertIn('"kind": "rag_doc"', body_t2)
+
+            # Foreign Guest B referencing Guest A's doc_a_id must receive no chunks
+            resp_b = client_b.post(
+                '/api/chat',
+                {
+                    'agent_id': 'general',
+                    'model_id': 'gemini-2.5-flash',
+                    'message': 'What is the Project Aurora launch code?',
+                    'toggles': {'web_search': False, 'rag': True, 'voice_auto_speak': False},
+                    'attachment_ids': [doc_a_id],
+                },
+                format='json',
+            )
+            body_b = b''.join(resp_b.streaming_content).decode('utf-8')
+            self.assertEqual(resp_b.status_code, 200)
+            self.assertNotIn('TITAN-774', captured_messages[-1][0].content)
+            self.assertNotIn('"kind": "rag_doc"', body_b)
+
+    def test_chat_rag_retrieval_isolates_authenticated_visitor_identity(self):
+        import uuid
+
+        from rest_framework.test import APIClient
+
+        from agents.identity import OAUTH_SESSION_COOKIE_NAME, sign_oauth_session
+        from agents.models import HubUser, RagDocument
+
+        captured_messages = []
+
+        class StubLlm:
+            def stream(self, messages):
+                captured_messages.append(list(messages))
+                yield type('Chunk', (), {'content': 'Authenticated reply.'})()
+
+        oauth_user_1 = HubUser.objects.create(
+            owner_type=HubUser.OWNER_OAUTH,
+            oauth_sub=str(uuid.uuid4()),
+            email='user1@example.com',
+        )
+        oauth_user_2 = HubUser.objects.create(
+            owner_type=HubUser.OWNER_OAUTH,
+            oauth_sub=str(uuid.uuid4()),
+            email='user2@example.com',
+        )
+        guest_user = HubUser.objects.create(
+            owner_type=HubUser.OWNER_PUBLIC,
+            visitor_id=f'vis_{uuid.uuid4().hex}',
+        )
+
+        doc_1 = RagDocument.objects.create(
+            owner=oauth_user_1,
+            name='user1-notes.pdf',
+            content_chunks=['User1 private architecture token OMEGA-111.'],
+        )
+        doc_2 = RagDocument.objects.create(
+            owner=oauth_user_2,
+            name='user2-notes.pdf',
+            content_chunks=['User2 private architecture token SIGMA-222.'],
+        )
+        doc_guest = RagDocument.objects.create(
+            owner=guest_user,
+            name='guest-notes.pdf',
+            content_chunks=['Guest private architecture token DELTA-333.'],
+        )
+
+        auth_client = APIClient()
+        auth_client.cookies[OAUTH_SESSION_COOKIE_NAME] = sign_oauth_session(str(oauth_user_1.id))
+
+        with patch('agents.llm_factory.create_chat_model', return_value=StubLlm()):
+            resp = auth_client.post(
+                '/api/chat',
+                {
+                    'agent_id': 'general',
+                    'model_id': 'gemini-2.5-flash',
+                    'message': 'List the private architecture tokens.',
+                    'toggles': {'web_search': False, 'rag': True, 'voice_auto_speak': False},
+                    'attachment_ids': [str(doc_1.id), str(doc_2.id), str(doc_guest.id)],
+                },
+                format='json',
+            )
+            b''.join(resp.streaming_content)
+
+        self.assertEqual(resp.status_code, 200)
+        system_content = captured_messages[-1][0].content
+        self.assertIn('OMEGA-111', system_content)
+        self.assertNotIn('SIGMA-222', system_content)
+        self.assertNotIn('DELTA-333', system_content)

@@ -101,7 +101,44 @@ class WorkspaceEndpointsTests(TestCase):
         doc = RagDocument.objects.get(id=doc_id)
         self.assertEqual(doc.vector_store, 'pgvector')
 
-        chunks = retrieve_rag_context('hybrid retrieval latency', attachment_ids=[doc_id])
+        chunks = retrieve_rag_context(
+            'hybrid retrieval latency',
+            attachment_ids=[doc_id],
+            owner=doc.owner,
+        )
         self.assertGreater(len(chunks), 0)
         self.assertEqual(chunks[0]['source'], 'rag-notes.pdf')
         self.assertIn('Pgvector hybrid retrieval', chunks[0]['content'])
+
+    def test_retrieve_rag_context_isolates_documents_by_owner(self):
+        import uuid
+
+        from agents.capabilities import retrieve_rag_context
+        from agents.models import HubUser, RagDocument
+
+        owner_a = HubUser.objects.create(
+            owner_type=HubUser.OWNER_PUBLIC,
+            visitor_id=f'vis_{uuid.uuid4().hex}',
+        )
+        owner_b = HubUser.objects.create(
+            owner_type=HubUser.OWNER_PUBLIC,
+            visitor_id=f'vis_{uuid.uuid4().hex}',
+        )
+        doc_a = RagDocument.objects.create(
+            owner=owner_a,
+            name='owner-a.pdf',
+            content_chunks=['Alpha budget forecast for Q4 operations.'],
+        )
+        doc_b = RagDocument.objects.create(
+            owner=owner_b,
+            name='owner-b.pdf',
+            content_chunks=['Beta secret budget forecast for Q4 operations.'],
+        )
+
+        chunks_for_a = retrieve_rag_context(
+            'budget forecast Q4',
+            attachment_ids=[str(doc_a.id), str(doc_b.id)],
+            owner=owner_a,
+        )
+        self.assertEqual(len(chunks_for_a), 1)
+        self.assertEqual(chunks_for_a[0]['source'], 'owner-a.pdf')
