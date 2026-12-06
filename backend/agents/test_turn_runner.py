@@ -1,6 +1,7 @@
 from django.test import TestCase
 
 from agents.models import HubUser, Thread, Turn
+from agents.multimodal import store_uploaded_image
 from agents.turn_runner import TurnRunner, TurnValidationError
 
 
@@ -100,6 +101,29 @@ class TurnRunnerTests(TestCase):
         self.assertEqual(ctx.exception.status, 400)
         self.assertEqual(ctx.exception.suggested_fallback_model_id, 'gpt-4o-mini')
         self.assertEqual(Thread.objects.count(), 0)
+
+    def test_prepare_turn_rejects_image_attachment_with_non_vision_model_before_quota(self):
+        attachment = store_uploaded_image('meal.png', 'image/png', b'\x89PNG\r\n\x1a\n')
+        runner = TurnRunner(catalog_provider=_fake_catalog)
+
+        with self.assertRaises(TurnValidationError) as ctx:
+            runner.prepare_turn(
+                hub_user=self.hub_user,
+                payload={
+                    'agent_id': 'general',
+                    'model_id': 'groq/llama-3.3-70b-versatile',
+                    'message': 'What is in this image?',
+                    'attachment_ids': [attachment['id']],
+                },
+            )
+
+        self.assertEqual(ctx.exception.code, 'CAPABILITY_MISMATCH')
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(ctx.exception.suggested_fallback_model_id, 'gpt-4o-mini')
+        self.assertEqual(Thread.objects.count(), 0)
+        self.assertEqual(Turn.objects.count(), 0)
+        self.hub_user.refresh_from_db()
+        self.assertEqual(self.hub_user.turns_used_24h, 0)
 
     def test_stream_turn_emits_turn_failed_without_persisting_assistant_turn_on_error(self):
         def failing_streamer(**kwargs):
