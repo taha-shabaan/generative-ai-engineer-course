@@ -232,6 +232,7 @@ class TurnRunner:
                 toggles=prepared.toggles,
                 location=prepared.location,
                 attachment_ids=prepared.attachment_ids,
+                owner=prepared.thread.owner,
             ):
                 event_type = event.get('type')
                 if event_type == 'token.delta':

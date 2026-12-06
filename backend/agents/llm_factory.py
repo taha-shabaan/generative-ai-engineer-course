@@ -97,6 +97,7 @@ def stream_chat_completion(
     toggles: dict[str, Any],
     location: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
+    owner: Any = None,
 ) -> Iterator[dict[str, Any]]:
     """
     Stream token deltas and optional artifacts for a turn using the Pluggable LLM Factory.
@@ -106,6 +107,7 @@ def stream_chat_completion(
         message=message,
         toggles=toggles,
         attachment_ids=attachment_ids,
+        owner=owner,
     )
     for artifact in enrichment['artifacts']:
         yield {'type': 'artifact.ready', 'artifact': artifact}

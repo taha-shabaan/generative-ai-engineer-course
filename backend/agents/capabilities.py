@@ -3,6 +3,7 @@ from typing import Any
 
 import httpx
 
+from agents.models import HubUser
 from agents.vector_store import get_vector_store
 
 
@@ -36,11 +37,12 @@ def search_web_context(query: str, max_results: int = 3) -> list[dict[str, str]]
 def retrieve_rag_context(
     query: str,
     attachment_ids: list[str] | None = None,
+    owner: HubUser | None = None,
     max_chunks: int = 3,
 ) -> list[dict[str, str]]:
     """
     Retrieve pre-LLM RAG chunks via the configured ENV_VECTOR_STORE_PROVIDER
-    (pgvector | pinecone | chroma per ADR 0003).
+    (pgvector | pinecone | chroma per ADR 0003), scoped to the active owner.
     """
     provider = (
         os.environ.get('ENV_VECTOR_STORE_PROVIDER')
@@ -49,6 +51,7 @@ def retrieve_rag_context(
     return get_vector_store(provider=provider).retrieve(
         query,
         attachment_ids=attachment_ids,
+        owner=owner,
         max_chunks=max_chunks,
     )
 
@@ -57,6 +60,7 @@ def run_pre_llm_enrichment(
     message: str,
     toggles: dict[str, Any],
     attachment_ids: list[str] | None = None,
+    owner: HubUser | None = None,
 ) -> dict[str, Any]:
     """
     Execute Web Search, RAG, and Voice Capability Toggles pre-LLM so they work
@@ -77,7 +81,11 @@ def run_pre_llm_enrichment(
             context_blocks.append('Web Search context is enabled.')
 
     if toggles.get('rag'):
-        rag_chunks = retrieve_rag_context(message, attachment_ids=attachment_ids)
+        rag_chunks = retrieve_rag_context(
+            message,
+            attachment_ids=attachment_ids,
+            owner=owner,
+        )
         if rag_chunks:
             formatted = '\n'.join(
                 f"- [{c.get('source', 'doc')}] {c.get('content', '')}"
