@@ -4,3 +4,10 @@ python-dotenv
 gspread
 langgraph
 google-api-python-client
+Django
+djangorestframework
+django-environ
+pillow
+pydantic
+google-genai
+environ
