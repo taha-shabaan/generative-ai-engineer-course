@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vision &amp; Voice AI Assistant</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-dark: #0284c7;
+      --danger: #f87171;
+      --success: #4ade80;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0.9rem 1.25rem;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+    header h1 { margin: 0; font-size: 1.1rem; }
+    .meta { display: flex; gap: 0.75rem; align-items: center; font-size: 0.85rem; color: var(--muted); }
+    .badge { background: #0f172a; border: 1px solid var(--border); padding: 0.25rem 0.6rem; border-radius: 999px; }
+
+    main {
+      flex: 1;
+      max-width: 860px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+    #threadList {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 0.9rem;
+      overflow-y: auto;
+    }
+    .turn {
+      padding: 1rem;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      max-width: 92%;
+    }
+    .turn.user { align-self: flex-end; background: #1d4ed8; border-color: #2563eb; }
+    .turn.assistant { align-self: flex-start; background: var(--panel); width: 100%; }
+    .turn-label { font-size: 0.75rem; color: var(--muted); margin-bottom: 0.4rem; text-transform: uppercase; }
+    .turn.user .turn-label { color: #bfdbfe; }
+    .turn img { max-width: 100%; max-height: 360px; border-radius: 8px; margin-top: 0.5rem; display: block; }
+    .turn audio { width: 100%; margin-top: 0.6rem; }
+
+    /* 5-Field Vision Card */
+    .card-title { margin: 0 0 0.5rem; font-size: 1.05rem; color: var(--accent); }
+    .things-list { margin: 0.5rem 0; padding-left: 1.2rem; }
+    .things-list li { margin-bottom: 0.25rem; }
+    .extracted { background: #0f172a; padding: 0.6rem; border-radius: 8px; font-family: monospace; font-size: 0.85rem; margin-top: 0.6rem; white-space: pre-wrap; }
+    .chips { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-top: 0.75rem; }
+    .chip {
+      background: #0f172a;
+      color: var(--accent);
+      border: 1px solid var(--border);
+      padding: 0.35rem 0.65rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      cursor: pointer;
+    }
+    .chip:hover { border-color: var(--accent); }
+
+    /* Composer */
+    .composer {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1rem;
+    }
+    .tabs { display: flex; gap: 0.5rem; margin-bottom: 0.9rem; flex-wrap: wrap; }
+    .tab-btn {
+      flex: 1;
+      padding: 0.55rem 0.8rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      color: var(--text);
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .tab-btn.active { background: var(--accent-dark); border-color: var(--accent); }
+    .mode-panel { display: none; flex-direction: column; gap: 0.75rem; }
+    .mode-panel.active { display: flex; }
+
+    input[type="text"], select {
+      width: 100%;
+      padding: 0.6rem 0.75rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      color: var(--text);
+      font-size: 0.95rem;
+    }
+    .row { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
+    button.primary {
+      background: var(--accent-dark);
+      color: white;
+      border: none;
+      padding: 0.65rem 1.1rem;
+      border-radius: 8px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.secondary {
+      background: #334155;
+      color: white;
+      border: none;
+      padding: 0.55rem 0.9rem;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    video { max-width: 280px; border-radius: 8px; display: none; }
+    .status-bar { font-size: 0.85rem; min-height: 1.2rem; }
+    .error { color: var(--danger); }
+    .loading { color: var(--accent); }
+    .ok { color: var(--success); }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1 id="threadTitle">Vision &amp; Voice AI Assistant</h1>
+    </div>
+    <div class="meta">
+      <span class="badge" id="quotaImages">Images left: --</span>
+      <span class="badge" id="quotaVoice">Voice left: --</span>
+      <button class="secondary" id="resetBtn" type="button">New Thread</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="threadList"></div>
+
+    <section class="composer">
+      <div class="tabs">
+        <button class="tab-btn active" data-mode="vision" type="button">1. Analyze Photo</button>
+        <button class="tab-btn" data-mode="generate" type="button">2. Generate / Edit Image</button>
+        <button class="tab-btn" data-mode="voice" type="button">3. Talk (AR / EN)</button>
+      </div>
+
+      <!-- Mode 1: Vision -->
+      <form id="visionForm" class="mode-panel active">
+        <div class="row">
+          <input type="file" id="visionFile" accept="image/*" />
+          <button type="button" class="secondary" id="startCamBtn">Open Camera</button>
+          <button type="button" class="secondary" id="snapBtn" style="display:none;">Snap Photo</button>
+        </div>
+        <video id="cameraVideo" autoplay playsinline></video>
+        <canvas id="cameraCanvas" style="display:none;"></canvas>
+        <div id="camStatus" class="status-bar ok"></div>
+        <input type="text" id="visionPrompt" dir="auto" placeholder="Ask about this image (Arabic or English)..." />
+        <button type="submit" class="primary" id="visionSubmit">Analyze Image</button>
+      </form>
+
+      <!-- Mode 2: Image Generation & Editing -->
+      <form id="generateForm" class="mode-panel">
+        <input type="text" id="genPrompt" dir="auto" placeholder="Describe an image to generate or how to edit the latest photo..." />
+        <div class="row">
+          <select id="aspectRatio" style="max-width: 140px;">
+            <option value="1:1">1:1 Square</option>
+            <option value="16:9">16:9 Wide</option>
+            <option value="9:16">9:16 Vertical</option>
+            <option value="4:3">4:3 Standard</option>
+            <option value="3:4">3:4 Portrait</option>
+          </select>
+          <label style="display:flex; align-items:center; gap:0.4rem; font-size:0.9rem;">
+            <input type="checkbox" id="useLatestImage" />
+            Edit latest image in thread
+          </label>
+        </div>
+        <button type="submit" class="primary" id="genSubmit">Generate Image</button>
+      </form>
+
+      <!-- Mode 3: Voice Push-to-Talk -->
+      <div id="voicePanel" class="mode-panel">
+        <div class="row">
+          <button type="button" class="primary" id="recordBtn">Start Recording (Max 60s)</button>
+          <span id="recordTimer" class="status-bar"></span>
+        </div>
+        <small style="color: var(--muted);">Speak in Arabic or English. Click again to stop and send.</small>
+      </div>
+
+      <div id="globalStatus" class="status-bar" style="margin-top:0.75rem;"></div>
+    </section>
+  </main>
+
+  <script>
+    const state = {
+      threadId: null,
+      cameraDataUrl: "",
+      mediaStream: null,
+      recorder: null,
+      audioChunks: [],
+      recordStartMs: 0,
+      recordInterval: null,
+      inFlight: false,
+    };
+
+    function getCookie(name) {
+      const value = `; ${document.cookie}`;
+      const parts = value.split(`; ${name}=`);
+      return parts.length === 2 ? parts.pop().split(";").shift() : "";
+    }
+
+    function setStatus(message, type = "") {
+      const el = document.getElementById("globalStatus");
+      el.textContent = message;
+      el.className = `status-bar ${type}`;
+    }
+
+    function setBusy(busy, message = "") {
+      state.inFlight = busy;
+      document.querySelectorAll("button").forEach((btn) => {
+        if (btn.id !== "recordBtn" || !state.recorder) btn.disabled = busy;
+      });
+      setStatus(message, busy ? "loading" : "");
+    }
+
+    function updateQuotas(quotas) {
+      if (!quotas) return;
+      document.getElementById("quotaImages").textContent = `Images left: ${quotas.image_generation_remaining}`;
+      document.getElementById("quotaVoice").textContent = `Voice left: ${quotas.voice_remaining}`;
+    }
+
+    function escapeHtml(str) {
+      const div = document.createElement("div");
+      div.textContent = str ?? "";
+      return div.innerHTML;
+    }
+
+    function renderTurn(turn) {
+      const wrapper = document.createElement("div");
+      wrapper.className = `turn ${turn.role}`;
+      wrapper.setAttribute("dir", "auto");
+
+      let html = `<div class="turn-label">${escapeHtml(turn.role)} &bull; ${escapeHtml(turn.action_mode)}</div>`;
+
+      // 5-Field Vision Structured Card
+      if (turn.role === "assistant" && turn.action_mode === "vision" && turn.structured_output) {
+        const card = turn.structured_output;
+        html += `<h3 class="card-title">${escapeHtml(card.title)}</h3>`;
+        html += `<p>${escapeHtml(card.description)}</p>`;
+        if (Array.isArray(card.main_things) && card.main_things.length) {
+          html += `<ul class="things-list">` +
+            card.main_things.map((t) => `<li><strong>${escapeHtml(t.name)}:</strong> ${escapeHtml(t.detail)}</li>`).join("") +
+            `</ul>`;
+        }
+        if (card.extracted_text) {
+          html += `<div class="extracted"><strong>Extracted Text:</strong>\n${escapeHtml(card.extracted_text)}</div>`;
+        }
+        if (Array.isArray(card.suggested_follow_ups) && card.suggested_follow_ups.length) {
+          html += `<div class="chips">` +
+            card.suggested_follow_ups.map((q) => `<button type="button" class="chip" data-followup="${escapeHtml(q)}">${escapeHtml(q)}</button>`).join("") +
+            `</div>`;
+        }
+      } else {
+        if (turn.text) html += `<div>${escapeHtml(turn.text)}</div>`;
+      }
+
+      if (turn.image_url) {
+        html += `<img src="${escapeHtml(turn.image_url)}" alt="Turn media" />`;
+      }
+      if (turn.audio_url) {
+        html += `<audio controls src="${escapeHtml(turn.audio_url)}"></audio>`;
+      }
+
+      wrapper.innerHTML = html;
+
+      // Wire clickable follow-up chips directly into the Image Gen tab
+      wrapper.querySelectorAll(".chip").forEach((chip) => {
+        chip.addEventListener("click", () => {
+          document.getElementById("genPrompt").value = chip.dataset.followup;
+          document.getElementById("useLatestImage").checked = true;
+          switchTab("generate");
+        });
+      });
+
+      const list = document.getElementById("threadList");
+      list.appendChild(wrapper);
+      list.scrollTop = list.scrollHeight;
+    }
+
+    function switchTab(mode) {
+      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+      document.getElementById("visionForm").classList.toggle("active", mode === "vision");
+      document.getElementById("generateForm").classList.toggle("active", mode === "generate");
+      document.getElementById("voicePanel").classList.toggle("active", mode === "voice");
+    }
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.mode));
+    });
+
+    async function loadActiveThread() {
+      const res = await fetch("/api/v1/thread/");
+      const data = await res.json();
+      state.threadId = data.thread.id;
+      document.getElementById("threadTitle").textContent = data.thread.title;
+      updateQuotas(data.quotas);
+      const list = document.getElementById("threadList");
+      list.innerHTML = "";
+      data.thread.turns.forEach(renderTurn);
+    }
+
+    document.getElementById("resetBtn").addEventListener("click", async () => {
+      setBusy(true, "Starting fresh thread...");
+      try {
+        const res = await fetch("/api/v1/thread/reset/", {
+          method: "POST",
+          headers: { "X-CSRFToken": getCookie("csrftoken") },
+        });
+        const data = await res.json();
+        state.threadId = data.thread.id;
+        document.getElementById("threadTitle").textContent = data.thread.title;
+        document.getElementById("threadList").innerHTML = "";
+        updateQuotas(data.quotas);
+        setStatus("New conversation started.", "ok");
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    // --- Camera Capture ---
+    document.getElementById("startCamBtn").addEventListener("click", async () => {
+      try {
+        state.mediaStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        const video = document.getElementById("cameraVideo");
+        video.srcObject = state.mediaStream;
+        video.style.display = "block";
+        document.getElementById("snapBtn").style.display = "inline-block";
+      } catch {
+        setStatus("Camera permission denied or unavailable.", "error");
+      }
+    });
+
+    document.getElementById("snapBtn").addEventListener("click", () => {
+      const video = document.getElementById("cameraVideo");
+      const canvas = document.getElementById("cameraCanvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext("2d").drawImage(video, 0, 0);
+      state.cameraDataUrl = canvas.toDataURL("image/jpeg", 0.85);
+      document.getElementById("camStatus").textContent = "Photo captured! Click 'Analyze Image'.";
+    });
+
+    // --- 1. Vision Submit ---
+    document.getElementById("visionForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (state.inFlight) return;
+
+      const formData = new FormData();
+      formData.append("thread_id", state.threadId || "");
+      formData.append("prompt", document.getElementById("visionPrompt").value);
+      const fileInput = document.getElementById("visionFile");
+      if (fileInput.files[0]) formData.append("image", fileInput.files[0]);
+      if (state.cameraDataUrl) formData.append("camera_image", state.cameraDataUrl);
+
+      setBusy(true, "Analyzing image...");
+      try {
+        const res = await fetch("/api/v1/vision/", {
+          method: "POST",
+          headers: { "X-CSRFToken": getCookie("csrftoken") },
+          body: formData,
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error?.detail || "Vision request failed.");
+
+        document.getElementById("threadTitle").textContent = data.thread_title;
+        renderTurn(data.user_turn);
+        renderTurn(data.assistant_turn);
+        updateQuotas(data.quotas);
+        fileInput.value = "";
+        state.cameraDataUrl = "";
+        document.getElementById("camStatus").textContent = "";
+        document.getElementById("visionPrompt").value = "";
+        setStatus("", "");
+      } catch (err) {
+        setStatus(err.message, "error");
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    // --- 2. Image Generation Submit ---
+    document.getElementById("generateForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (state.inFlight) return;
+
+      const formData = new FormData();
+      formData.append("thread_id", state.threadId || "");
+      formData.append("prompt", document.getElementById("genPrompt").value);
+      formData.append("aspect_ratio", document.getElementById("aspectRatio").value);
+      formData.append("use_latest_thread_image", document.getElementById("useLatestImage").checked ? "true" : "false");
+
+      setBusy(true, "Generating image (~9 seconds)...");
+      try {
+        const res = await fetch("/api/v1/generate-image/", {
+          method: "POST",
+          headers: { "X-CSRFToken": getCookie("csrftoken") },
+          body: formData,
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error?.detail || "Image generation failed.");
+
+        document.getElementById("threadTitle").textContent = data.thread_title;
+        renderTurn(data.user_turn);
+        renderTurn(data.assistant_turn);
+        updateQuotas(data.quotas);
+        document.getElementById("genPrompt").value = "";
+        setStatus("", "");
+      } catch (err) {
+        setStatus(err.message, "error");
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    // --- 3. Voice Push-to-Talk (60s Cap) ---
+    document.getElementById("recordBtn").addEventListener("click", async () => {
+      const btn = document.getElementById("recordBtn");
+      const timerEl = document.getElementById("recordTimer");
+
+      if (state.recorder && state.recorder.state === "recording") {
+        state.recorder.stop();
+        return;
+      }
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        state.audioChunks = [];
+        state.recordStartMs = Date.now();
+        state.recorder = new MediaRecorder(stream);
+
+        state.recorder.ondataavailable = (e) => {
+          if (e.data.size > 0) state.audioChunks.push(e.data);
+        };
+
+        state.recorder.onstop = async () => {
+          clearInterval(state.recordInterval);
+          stream.getTracks().forEach((t) => t.stop());
+          const durationSec = ((Date.now() - state.recordStartMs) / 1000).toFixed(1);
+          const mimeType = state.recorder.mimeType || "audio/webm";
+          const blob = new Blob(state.audioChunks, { type: mimeType });
+          state.recorder = null;
+          btn.textContent = "Start Recording (Max 60s)";
+          timerEl.textContent = "";
+
+          const formData = new FormData();
+          formData.append("thread_id", state.threadId || "");
+          formData.append("duration_seconds", durationSec);
+          formData.append("audio", blob, "voice.webm");
+
+          setBusy(true, "Listening & generating voice reply...");
+          try {
+            const res = await fetch("/api/v1/voice/", {
+              method: "POST",
+              headers: { "X-CSRFToken": getCookie("csrftoken") },
+              body: formData,
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error?.detail || "Voice request failed.");
+
+            document.getElementById("threadTitle").textContent = data.thread_title;
+            renderTurn(data.user_turn);
+            renderTurn(data.assistant_turn);
+            updateQuotas(data.quotas);
+            setStatus("", "");
+          } catch (err) {
+            setStatus(err.message, "error");
+          } finally {
+            setBusy(false);
+          }
+        };
+
+        state.recorder.start();
+        btn.textContent = "Stop & Send";
+        state.recordInterval = setInterval(() => {
+          const elapsed = Math.floor((Date.now() - state.recordStartMs) / 1000);
+          timerEl.textContent = `Recording: ${elapsed}s / 60s`;
+          if (elapsed >= 60 && state.recorder?.state === "recording") {
+            state.recorder.stop();
+          }
+        }, 500);
+      } catch {
+        setStatus("Microphone permission denied or unavailable.", "error");
+      }
+    });
+
+    loadActiveThread();
+  </script>
+</body>
+</html>

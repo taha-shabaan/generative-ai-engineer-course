@@ -16,4 +16,3 @@ Each branch below contains only the completed sections (current + previous).
 | 07 | `07-structured-output-pydantic` | Structured JSON output from LLMs with Pydantic |
 | 08 | `08-google-sheets-automation` | Automate Google Sheets + daily AI summaries via email |
 | 09 | `09-vision-voice-multimodal` | Read/generate images and communicate via voice |
-| 10 | `10-rag-system` | Full RAG system: document interaction & embedding storage |
