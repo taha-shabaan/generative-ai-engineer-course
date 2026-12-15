@@ -1,7 +1,6 @@
 # Build a Weather AI Agent (Real Data)
 
-A LangChain agent powered by Google Gemini that answers weather questions using
-**live data** from the [OpenWeatherMap API](https://openweathermap.org/current).
+A LangChain agent powered by Google Gemini that answers weather questions using **live data** from the [OpenWeatherMap API](https://openweathermap.org/current).
 
 ## How it works
 
