@@ -2,3 +2,4 @@ langchain
 langchain-google-genai
 python-dotenv
 langchain-tavily
+rich
