@@ -1,4 +1,4 @@
-# Full-Stack AI Engineering Portfolio — LangChain, AI Agents, RAG & Web Apps
+# Full-Stack AI Engineering — LangChain, AI Agents, RAG & Web Apps
 
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![LangChain](https://img.shields.io/badge/LangChain-AI_Agents-1C3C3C?style=for-the-badge&logo=langchain&logoColor=white)](https://www.langchain.com/)
@@ -12,7 +12,12 @@ A hands-on portfolio of **Full-Stack & AI Engineering** projects built in Python
 ## Live App Preview (`05-flask-chat-app`)
 
 <p align="center">
-  <img src="./asset/flask-chat-demo.png" alt="Flask Weather AI Agent Chat App Demo" width="420" />
+  <img src="./asset/weather-ai-agent-demo.gif" alt="Flask Weather AI Agent Demo (Memory, Location & Live Weather)" width="680" />
+</p>
+
+<p align="center">
+  <a href="./asset/weather-ai-agent-demo.mp4">Watch Full HD Demo Video (MP4)</a> •
+  <a href="./asset/flask-chat-demo.png">View Static Screenshot</a>
 </p>
 
 ## Featured Full-Stack & AI Projects (`main` Branch)
