@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Weather AI Agent</title>
   <!-- We will link our CSS file here in the next step -->
-  <link rel="stylesheet" href={{url_for('static',filename="style.css")}} />
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
 </head>
 <body>
   <div class="chat-app">
@@ -36,7 +36,7 @@
 
 
     <!-- 3. Message Input Form -->
-    <form class="chat-form" id="chat-form" method="post", action="/api/chat">
+    <form class="chat-form" id="chat-form" method="post" action="/api/chat">
       <label for="user-input" class="sr-only">Type your message</label>
       <input
         type="text"
@@ -51,7 +51,6 @@
 
   </div>
 
-  <!-- We will connect our JavaScript file here later -->
-  <!--<script for_url=((src="script.js"))></script>-->
+  <script src="{{ url_for('static', filename='script.js') }}"></script>
 </body>
 </html>

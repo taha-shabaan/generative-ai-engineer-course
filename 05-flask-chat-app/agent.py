@@ -4,10 +4,13 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain.agents import create_agent
 from langgraph.checkpoint.postgres import PostgresSaver
 from langchain.tools import tool
+import psycopg
+from psycopg.rows import dict_row
 import requests
 
 load_dotenv()
 DB_URL = os.getenv("SUPASE_DB_URL")  # Verify spelling in your .env!
+_db_initialized = False
 
 @tool
 def get_weather(city: str) -> str:
@@ -30,9 +33,10 @@ def get_weather(city: str) -> str:
 def get_location() -> str:
     """Return the current location."""
     try:
-        response = requests.get("https://ipapi.co", headers={"User-Agent": "weather-agent/1.0"}, timeout=10)
+        response = requests.get("https://ipwho.is/", headers={"User-Agent": "weather-agent/1.0"}, timeout=10)
+        response.raise_for_status()
         data = response.json()
-        return f"City: {data.get('city')}, Country: {data.get('country_name')}"
+        return f"City: {data.get('city')}, Country: {data.get('country')}"
     except Exception as e:
         return f"Error fetching location: {str(e)}"
 
@@ -56,11 +60,18 @@ Use the available tools to get the current user's location and return with the s
 
 def run_agent(user_input: str, thread_id: str = "1") -> str:
     """Invoke agent with an active Postgres connection and return the reply."""
+    global _db_initialized
     if not DB_URL:
         raise ValueError("Database URL is missing from environment variables.")
 
-    with PostgresSaver.from_conn_string(DB_URL) as checkpointer:
-        checkpointer.setup()
+    # Disable prepared statements so Supabase's transaction pooler doesn't raise DuplicatePreparedStatement.
+    with psycopg.Connection.connect(
+        DB_URL, autocommit=True, prepare_threshold=None, row_factory=dict_row
+    ) as conn:
+        checkpointer = PostgresSaver(conn)
+        if not _db_initialized:
+            checkpointer.setup()
+            _db_initialized = True
         agent = create_agent(
             model=llm,
             tools=[get_weather, get_city_time, get_location],

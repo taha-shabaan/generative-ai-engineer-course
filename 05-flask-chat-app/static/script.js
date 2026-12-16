@@ -1,37 +1,13 @@
 const chatForm = document.getElementById("chat-form");
 const userInput = document.getElementById("user-input");
+const sendBtn = document.getElementById("send-btn");
 const chatMessages = document.getElementById("chat-messages");
 
-let cachedLocation = null;
-
-// 1. Ask the browser for GPS coordinates (returns { lat, lon } or null if denied)
-function getUserLocation() {
-  return new Promise((resolve) => {
-    if (cachedLocation) {
-      return resolve(cachedLocation);
-    }
-    if (!navigator.geolocation) {
-      return resolve(null);
-    }
-
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        cachedLocation = {
-          lat: Number(position.coords.latitude.toFixed(4)),
-          lon: Number(position.coords.longitude.toFixed(4)),
-        };
-        resolve(cachedLocation);
-      },
-      () => {
-        // User clicked "Block" or GPS timed out — continue without location
-        resolve(null);
-      },
-      { timeout: 8000 }
-    );
-  });
+function scrollToBottom() {
+  chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
-// Helper to append message bubbles to the chat window
+// Append a user or AI message bubble to the chat window
 function addMessage(text, sender) {
   const article = document.createElement("article");
   article.className = `message ${sender}-message`;
@@ -39,10 +15,40 @@ function addMessage(text, sender) {
   p.textContent = text;
   article.appendChild(p);
   chatMessages.appendChild(article);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
+  scrollToBottom();
+  return article;
 }
 
-// 2. Send message + GPS location to your Flask /api/chat endpoint
+// Append an animated "Thinking..." AI bubble and return the element so it can be replaced
+function addThinkingBubble() {
+  const article = document.createElement("article");
+  article.className = "message ai-message thinking-message";
+  article.setAttribute("aria-label", "AI is thinking");
+
+  const label = document.createElement("span");
+  label.textContent = "Thinking";
+
+  const dots = document.createElement("span");
+  dots.className = "thinking-dots";
+  dots.innerHTML = "<span></span><span></span><span></span>";
+
+  article.appendChild(label);
+  article.appendChild(dots);
+  chatMessages.appendChild(article);
+  scrollToBottom();
+  return article;
+}
+
+function setLoadingState(isLoading) {
+  userInput.disabled = isLoading;
+  sendBtn.disabled = isLoading;
+  sendBtn.textContent = isLoading ? "..." : "Send";
+}
+
+// Scroll to the latest message on initial page load
+scrollToBottom();
+
+// Send message immediately without page reload, showing a "Thinking..." bubble until reply arrives
 chatForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const message = userInput.value.trim();
@@ -50,25 +56,30 @@ chatForm.addEventListener("submit", async (event) => {
 
   addMessage(message, "user");
   userInput.value = "";
+  setLoadingState(true);
 
-  const location = await getUserLocation();
+  const thinkingBubble = addThinkingBubble();
 
   try {
-    const response = await fetch("http://127.0.0.1:5000/api/chat", {
+    const response = await fetch("/api/chat", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        // Include X-API-Key here if you enabled token auth in Flask
       },
-      body: JSON.stringify({
-        message: message,
-        location: location,
-      }),
+      body: JSON.stringify({ message }),
     });
 
     const data = await response.json();
-    addMessage(data.response || data.error || "Something went wrong.", "bot");
+    const replyText =
+      data.response || data.error || "Something went wrong. Please try again.";
+
+    thinkingBubble.remove();
+    addMessage(replyText, "ai");
   } catch (err) {
-    addMessage("Could not connect to the Flask server.", "bot");
+    thinkingBubble.remove();
+    addMessage("Could not connect to the Flask server.", "ai");
+  } finally {
+    setLoadingState(false);
+    userInput.focus();
   }
 });

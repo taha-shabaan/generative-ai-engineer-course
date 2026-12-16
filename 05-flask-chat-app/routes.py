@@ -51,18 +51,22 @@ def chat():
 
     try:
         user_message = message.strip()
+        session.setdefault("messages", [])
         print("agent running wait......")
         print("user_message:", user_message)
-        print(session['messages'])
+        print(session["messages"])
 
-        session["messages"].append({"type":"user", "message":user_message})
+        session["messages"].append({"type": "user", "message": user_message})
 
         reply = agent.run_agent(user_message)
-        session["messages"].append({"type":"ai", "message":reply})
+        session["messages"].append({"type": "ai", "message": reply})
 
-        session.modified=True
+        session.modified = True
 
-        return redirect('/')
+        if request.is_json:
+            return jsonify({"response": reply}), 200
+
+        return redirect("/")
 
     except Exception:
         logger.exception("LangChain agent failed during /api/chat")
