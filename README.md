@@ -11,10 +11,10 @@ A hands-on portfolio of **Full-Stack & AI Engineering** projects built in Python
 
 ## Live Portfolio Demos
 
-### Combined Showcase (`05-flask-chat-app` + `12-coding-agent`)
+### Combined Showcase (`05-flask-chat-app` + `09-vision-voice-multimodal` + `12-coding-agent`)
 
 <p align="center">
-  <img src="./asset/fullstack-ai-agents-demo.gif" alt="Full-Stack AI Agents Demo: Weather AI Agent & Sandboxed Coding Agent" width="720" />
+  <img src="./asset/fullstack-ai-agents-demo.gif" alt="Full-Stack AI Agents Demo: Weather AI Agent, Multimodal Assistant & Sandboxed Coding Agent" width="720" />
 </p>
 
 <p align="center">
