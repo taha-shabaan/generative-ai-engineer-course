@@ -1,6 +1,12 @@
 # 09 - Multimodal Vision, Image Generation & Voice Assistant (Django)
 
-https://github.com/user-attachments/assets/62bd47aa-07e0-40d9-a483-bffb6fada46b
+<p align="center">
+  <img src="../asset/multimodal-assistant-demo.gif" alt="Multimodal Vision, Arabic Image Gen & Bilingual Voice Demo" width="720" />
+</p>
+
+<p align="center">
+  <a href="../asset/multimodal-assistant-demo.mp4">Watch Full HD Demo Video (MP4)</a>
+</p>
 
 A full-stack Django & Django REST Framework web application powered by **Google Gemini** that supports image understanding (vision), AI image generation, and bilingual (`ar` / `en`) voice Q&A with session-persisted history in SQLite.
 

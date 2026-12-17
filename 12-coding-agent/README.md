@@ -1,6 +1,12 @@
 # 12 - Sandboxed App-Creator Coding Agent
 
-https://github.com/user-attachments/assets/7e8ef6b1-4f2b-4cf4-9738-3a236b5c1783
+<p align="center">
+  <img src="../asset/coding-agent-demo.gif" alt="Sandboxed Coding Agent building a live Full-Stack Flask 3.0 App" width="720" />
+</p>
+
+<p align="center">
+  <a href="../asset/coding-agent-demo.mp4">Watch Full HD Demo Video (MP4)</a>
+</p>
 
 A modular, terminal-based AI coding agent built with **LangChain**, **LangGraph (`InMemorySaver`)**, **Google Gemini**, and **Rich** that automatically organizes every generated app into isolated folders under `created_by_agent/`:
 
