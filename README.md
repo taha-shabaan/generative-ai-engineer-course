@@ -9,16 +9,24 @@
 
 A hands-on portfolio of **Full-Stack & AI Engineering** projects built in Python—demonstrating how to ship LLMs, tool-calling agents, persistent SQLite/PostgreSQL memory, multimodal vision/voice workflows, and Retrieval-Augmented Generation (RAG) inside real web apps and backend automations.
 
-## Live Portfolio Demo (`05-flask-chat-app` + `12-coding-agent`)
+## Live Portfolio Demos
+
+### Combined Showcase (`05-flask-chat-app` + `12-coding-agent`)
 
 <p align="center">
   <img src="./asset/fullstack-ai-agents-demo.gif" alt="Full-Stack AI Agents Demo: Weather AI Agent & Sandboxed Coding Agent" width="720" />
 </p>
 
 <p align="center">
-  <a href="./asset/fullstack-ai-agents-demo.mp4">Watch Full HD Demo Video (MP4)</a> •
-  <a href="./asset/flask-chat-demo.png">View Flask Chat Screenshot</a>
+  <a href="./asset/fullstack-ai-agents-demo.mp4">Watch Combined HD Video (MP4)</a>
 </p>
+
+### Individual Project Demos
+
+| Weather AI Agent (`05-flask-chat-app`) | Sandboxed Coding Agent (`12-coding-agent`) |
+|---|---|
+| <img src="./asset/weather-ai-agent-demo.gif" alt="Weather AI Agent Demo" width="380" /> | <img src="./asset/coding-agent-demo.gif" alt="Sandboxed Coding Agent Demo" width="380" /> |
+| [Watch Weather Agent Video (MP4)](./asset/weather-ai-agent-demo.mp4) • [Static Screenshot](./asset/flask-chat-demo.png) | [Watch Coding Agent Video (MP4)](./asset/coding-agent-demo.mp4) • [Live Generated Flask App (`app2`)](./12-coding-agent/created_by_agent/app2) |
 
 ## Featured Full-Stack & AI Projects (`main` Branch)
 
