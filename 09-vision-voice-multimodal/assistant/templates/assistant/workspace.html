@@ -142,6 +142,111 @@
     .error { color: var(--danger); }
     .loading { color: var(--accent); }
     .ok { color: var(--success); }
+
+    /* Side Preview for Analyze Photo */
+    .vision-split {
+      display: flex;
+      gap: 1rem;
+      align-items: flex-start;
+      flex-wrap: wrap;
+    }
+    .vision-controls {
+      flex: 1;
+      min-width: 240px;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+    .preview-card {
+      width: 190px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.55rem;
+      display: none;
+      flex-direction: column;
+      gap: 0.45rem;
+    }
+    .preview-card.visible { display: flex; }
+    .preview-card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.75rem;
+      color: var(--muted);
+      gap: 0.4rem;
+    }
+    .preview-card-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+    .preview-clear {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 0.1rem 0.45rem;
+      font-size: 0.8rem;
+      cursor: pointer;
+      line-height: 1.2;
+    }
+    .preview-clear:hover { border-color: var(--danger); color: var(--danger); }
+    .preview-card img {
+      width: 100%;
+      max-height: 150px;
+      object-fit: cover;
+      border-radius: 6px;
+      display: block;
+    }
+
+    /* Thinking Bubble + Live Seconds Timer */
+    .thinking-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      color: var(--accent);
+      font-weight: 500;
+    }
+    .thinking-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.55rem;
+    }
+    .thinking-dots {
+      display: inline-flex;
+      gap: 4px;
+      align-items: center;
+    }
+    .thinking-dots span {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+      animation: thinking-bounce 1.2s infinite ease-in-out;
+    }
+    .thinking-dots span:nth-child(2) { animation-delay: 0.2s; }
+    .thinking-dots span:nth-child(3) { animation-delay: 0.4s; }
+    @keyframes thinking-bounce {
+      0%, 80%, 100% { transform: translateY(0); opacity: 0.35; }
+      40% { transform: translateY(-4px); opacity: 1; }
+    }
+    .thinking-timer {
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 0.8rem;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      padding: 0.15rem 0.5rem;
+      border-radius: 999px;
+      color: var(--text);
+    }
+    .duration-pill {
+      color: var(--success);
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-weight: 600;
+    }
   </style>
 </head>
 <body>
@@ -168,16 +273,27 @@
 
       <!-- Mode 1: Vision -->
       <form id="visionForm" class="mode-panel active">
-        <div class="row">
-          <input type="file" id="visionFile" accept="image/*" />
-          <button type="button" class="secondary" id="startCamBtn">Open Camera</button>
-          <button type="button" class="secondary" id="snapBtn" style="display:none;">Snap Photo</button>
+        <div class="vision-split">
+          <div class="vision-controls">
+            <div class="row">
+              <input type="file" id="visionFile" accept="image/*" />
+              <button type="button" class="secondary" id="startCamBtn">Open Camera</button>
+              <button type="button" class="secondary" id="snapBtn" style="display:none;">Snap Photo</button>
+            </div>
+            <video id="cameraVideo" autoplay playsinline></video>
+            <canvas id="cameraCanvas" style="display:none;"></canvas>
+            <div id="camStatus" class="status-bar ok"></div>
+            <input type="text" id="visionPrompt" dir="auto" placeholder="Ask about this image (Arabic or English)..." />
+            <button type="submit" class="primary" id="visionSubmit">Analyze Image</button>
+          </div>
+          <aside id="visionPreviewCard" class="preview-card" aria-label="Uploaded image preview">
+            <div class="preview-card-header">
+              <span id="visionPreviewName" class="preview-card-name">Preview</span>
+              <button type="button" id="clearVisionPreviewBtn" class="preview-clear" title="Remove image">&times;</button>
+            </div>
+            <img id="visionPreviewImg" alt="Selected upload preview" />
+          </aside>
         </div>
-        <video id="cameraVideo" autoplay playsinline></video>
-        <canvas id="cameraCanvas" style="display:none;"></canvas>
-        <div id="camStatus" class="status-bar ok"></div>
-        <input type="text" id="visionPrompt" dir="auto" placeholder="Ask about this image (Arabic or English)..." />
-        <button type="submit" class="primary" id="visionSubmit">Analyze Image</button>
       </form>
 
       <!-- Mode 2: Image Generation & Editing -->
@@ -256,12 +372,21 @@
       return div.innerHTML;
     }
 
-    function renderTurn(turn) {
+    function scrollThreadToBottom() {
+      const list = document.getElementById("threadList");
+      list.scrollTop = list.scrollHeight;
+    }
+
+    function renderTurn(turn, elapsedSec = null) {
       const wrapper = document.createElement("div");
       wrapper.className = `turn ${turn.role}`;
       wrapper.setAttribute("dir", "auto");
 
-      let html = `<div class="turn-label">${escapeHtml(turn.role)} &bull; ${escapeHtml(turn.action_mode)}</div>`;
+      const timeBadge =
+        turn.role === "assistant" && elapsedSec !== null
+          ? ` &bull; <span class="duration-pill">${escapeHtml(elapsedSec)}s</span>`
+          : "";
+      let html = `<div class="turn-label">${escapeHtml(turn.role)} &bull; ${escapeHtml(turn.action_mode)}${timeBadge}</div>`;
 
       // 5-Field Vision Structured Card
       if (turn.role === "assistant" && turn.action_mode === "vision" && turn.structured_output) {
@@ -303,9 +428,67 @@
         });
       });
 
+      wrapper.querySelectorAll("img").forEach((img) => {
+        img.addEventListener("load", scrollThreadToBottom);
+      });
+
       const list = document.getElementById("threadList");
       list.appendChild(wrapper);
-      list.scrollTop = list.scrollHeight;
+      scrollThreadToBottom();
+      return wrapper;
+    }
+
+    function startThinkingTurn(actionMode, labelText) {
+      const startMs = performance.now();
+      const wrapper = document.createElement("div");
+      wrapper.className = "turn assistant";
+      wrapper.innerHTML = `
+        <div class="turn-label">assistant &bull; ${escapeHtml(actionMode)}</div>
+        <div class="thinking-row">
+          <span class="thinking-left">
+            <span>${escapeHtml(labelText)}</span>
+            <span class="thinking-dots"><span></span><span></span><span></span></span>
+          </span>
+          <span class="thinking-timer">0.0s</span>
+        </div>
+      `;
+      const timerEl = wrapper.querySelector(".thinking-timer");
+      const list = document.getElementById("threadList");
+      list.appendChild(wrapper);
+      scrollThreadToBottom();
+
+      const intervalId = setInterval(() => {
+        const secs = ((performance.now() - startMs) / 1000).toFixed(1);
+        timerEl.textContent = `${secs}s`;
+      }, 100);
+
+      return {
+        stop() {
+          clearInterval(intervalId);
+          wrapper.remove();
+          return ((performance.now() - startMs) / 1000).toFixed(1);
+        },
+      };
+    }
+
+    function showVisionPreview(src, label) {
+      const card = document.getElementById("visionPreviewCard");
+      const img = document.getElementById("visionPreviewImg");
+      const nameEl = document.getElementById("visionPreviewName");
+      img.src = src;
+      nameEl.textContent = label;
+      nameEl.title = label;
+      card.classList.add("visible");
+    }
+
+    function clearVisionPreview() {
+      const card = document.getElementById("visionPreviewCard");
+      const img = document.getElementById("visionPreviewImg");
+      card.classList.remove("visible");
+      img.removeAttribute("src");
+      document.getElementById("visionFile").value = "";
+      state.cameraDataUrl = "";
+      document.getElementById("camStatus").textContent = "";
     }
 
     function switchTab(mode) {
@@ -348,6 +531,23 @@
       }
     });
 
+    // --- Vision Upload Side Preview ---
+    document.getElementById("visionFile").addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      if (!file) {
+        if (!state.cameraDataUrl) clearVisionPreview();
+        return;
+      }
+      state.cameraDataUrl = "";
+      document.getElementById("camStatus").textContent = "";
+      const sizeKb = Math.max(1, Math.round(file.size / 1024));
+      const reader = new FileReader();
+      reader.onload = () => showVisionPreview(reader.result, `${file.name} (${sizeKb} KB)`);
+      reader.readAsDataURL(file);
+    });
+
+    document.getElementById("clearVisionPreviewBtn").addEventListener("click", clearVisionPreview);
+
     // --- Camera Capture ---
     document.getElementById("startCamBtn").addEventListener("click", async () => {
       try {
@@ -367,7 +567,9 @@
       canvas.width = video.videoWidth;
       canvas.height = video.videoHeight;
       canvas.getContext("2d").drawImage(video, 0, 0);
+      document.getElementById("visionFile").value = "";
       state.cameraDataUrl = canvas.toDataURL("image/jpeg", 0.85);
+      showVisionPreview(state.cameraDataUrl, `Camera photo (${canvas.width}x${canvas.height})`);
       document.getElementById("camStatus").textContent = "Photo captured! Click 'Analyze Image'.";
     });
 
@@ -376,14 +578,25 @@
       e.preventDefault();
       if (state.inFlight) return;
 
+      const promptText = document.getElementById("visionPrompt").value.trim();
+      const fileInput = document.getElementById("visionFile");
+      const previewSrc = document.getElementById("visionPreviewImg").getAttribute("src") || "";
+
       const formData = new FormData();
       formData.append("thread_id", state.threadId || "");
-      formData.append("prompt", document.getElementById("visionPrompt").value);
-      const fileInput = document.getElementById("visionFile");
+      formData.append("prompt", promptText);
       if (fileInput.files[0]) formData.append("image", fileInput.files[0]);
       if (state.cameraDataUrl) formData.append("camera_image", state.cameraDataUrl);
 
+      const optimisticUser = renderTurn({
+        role: "user",
+        action_mode: "vision",
+        text: promptText || "Analyze image",
+        image_url: previewSrc || null,
+      });
+      const thinking = startThinkingTurn("vision", "Analyzing image");
       setBusy(true, "Analyzing image...");
+
       try {
         const res = await fetch("/api/v1/vision/", {
           method: "POST",
@@ -393,16 +606,18 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.error?.detail || "Vision request failed.");
 
+        const elapsed = thinking.stop();
+        optimisticUser.remove();
         document.getElementById("threadTitle").textContent = data.thread_title;
         renderTurn(data.user_turn);
-        renderTurn(data.assistant_turn);
+        renderTurn(data.assistant_turn, elapsed);
         updateQuotas(data.quotas);
-        fileInput.value = "";
-        state.cameraDataUrl = "";
-        document.getElementById("camStatus").textContent = "";
+        clearVisionPreview();
         document.getElementById("visionPrompt").value = "";
-        setStatus("", "");
+        setStatus(`Done in ${elapsed}s`, "ok");
       } catch (err) {
+        thinking.stop();
+        optimisticUser.remove();
         setStatus(err.message, "error");
       } finally {
         setBusy(false);
@@ -414,13 +629,21 @@
       e.preventDefault();
       if (state.inFlight) return;
 
+      const promptText = document.getElementById("genPrompt").value.trim();
       const formData = new FormData();
       formData.append("thread_id", state.threadId || "");
-      formData.append("prompt", document.getElementById("genPrompt").value);
+      formData.append("prompt", promptText);
       formData.append("aspect_ratio", document.getElementById("aspectRatio").value);
       formData.append("use_latest_thread_image", document.getElementById("useLatestImage").checked ? "true" : "false");
 
-      setBusy(true, "Generating image (~9 seconds)...");
+      const optimisticUser = renderTurn({
+        role: "user",
+        action_mode: "generate_image",
+        text: promptText || "Generate image",
+      });
+      const thinking = startThinkingTurn("generate_image", "Generating image");
+      setBusy(true, "Generating image...");
+
       try {
         const res = await fetch("/api/v1/generate-image/", {
           method: "POST",
@@ -430,13 +653,17 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.error?.detail || "Image generation failed.");
 
+        const elapsed = thinking.stop();
+        optimisticUser.remove();
         document.getElementById("threadTitle").textContent = data.thread_title;
         renderTurn(data.user_turn);
-        renderTurn(data.assistant_turn);
+        renderTurn(data.assistant_turn, elapsed);
         updateQuotas(data.quotas);
         document.getElementById("genPrompt").value = "";
-        setStatus("", "");
+        setStatus(`Done in ${elapsed}s`, "ok");
       } catch (err) {
+        thinking.stop();
+        optimisticUser.remove();
         setStatus(err.message, "error");
       } finally {
         setBusy(false);
@@ -478,7 +705,14 @@
           formData.append("duration_seconds", durationSec);
           formData.append("audio", blob, "voice.webm");
 
+          const optimisticUser = renderTurn({
+            role: "user",
+            action_mode: "voice",
+            text: `Voice clip (${durationSec}s)`,
+          });
+          const thinking = startThinkingTurn("voice", "Listening & generating voice reply");
           setBusy(true, "Listening & generating voice reply...");
+
           try {
             const res = await fetch("/api/v1/voice/", {
               method: "POST",
@@ -488,12 +722,16 @@
             const data = await res.json();
             if (!res.ok) throw new Error(data.error?.detail || "Voice request failed.");
 
+            const elapsed = thinking.stop();
+            optimisticUser.remove();
             document.getElementById("threadTitle").textContent = data.thread_title;
             renderTurn(data.user_turn);
-            renderTurn(data.assistant_turn);
+            renderTurn(data.assistant_turn, elapsed);
             updateQuotas(data.quotas);
-            setStatus("", "");
+            setStatus(`Done in ${elapsed}s`, "ok");
           } catch (err) {
+            thinking.stop();
+            optimisticUser.remove();
             setStatus(err.message, "error");
           } finally {
             setBusy(false);
