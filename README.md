@@ -11,22 +11,23 @@ A hands-on portfolio of **Full-Stack & AI Engineering** projects built in Python
 
 ## Live Portfolio Demos
 
-### Combined Showcase (`05-flask-chat-app` + `12-coding-agent`)
+### Combined 3D Showcase (`05-flask-chat-app` + `09-vision-voice-multimodal` + `12-coding-agent`)
 
-<p align="center">
-  <img src="./asset/fullstack-ai-agents-demo.gif" alt="Full-Stack AI Agents Demo: Weather AI Agent & Sandboxed Coding Agent" width="720" />
-</p>
+https://github.com/user-attachments/assets/0dff0bea-a6aa-413d-a9ca-324dd82eabeb
 
-<p align="center">
-  <a href="./asset/fullstack-ai-agents-demo.mp4">Watch Combined HD Video (MP4)</a>
-</p>
+### Individual Project Demos (Full Runs)
 
-### Individual Project Demos
+#### 1. Weather AI Agent (`05-flask-chat-app`) — [View Code](./05-flask-chat-app) • [Screenshot](./asset/flask-chat-demo.png)
 
-| Weather AI Agent (`05-flask-chat-app`) | Multimodal Assistant (`09-vision-voice-multimodal`) | Sandboxed Coding Agent (`12-coding-agent`) |
-|---|---|---|
-| <img src="./asset/weather-ai-agent-demo.gif" alt="Weather AI Agent Demo" width="260" /> | <img src="./asset/multimodal-assistant-demo.gif" alt="Multimodal Vision, Image Gen & Voice Demo" width="260" /> | <img src="./asset/coding-agent-demo.gif" alt="Sandboxed Coding Agent Demo" width="260" /> |
-| [Watch Video (MP4)](./asset/weather-ai-agent-demo.mp4) • [Screenshot](./asset/flask-chat-demo.png) | [Watch Video (MP4)](./asset/multimodal-assistant-demo.mp4) • [App Code](./09-vision-voice-multimodal) | [Watch Video (MP4)](./asset/coding-agent-demo.mp4) • [App Code](./12-coding-agent/created_by_agent/app2) |
+https://github.com/user-attachments/assets/e9724ef5-aadf-412e-beac-29509dffe188
+
+#### 2. Multimodal Vision, Image Gen & Voice (`09-vision-voice-multimodal`) — [View Code](./09-vision-voice-multimodal)
+
+https://github.com/user-attachments/assets/62bd47aa-07e0-40d9-a483-bffb6fada46b
+
+#### 3. Sandboxed App-Creator Coding Agent (`12-coding-agent`) — [View Code](./12-coding-agent) • [Generated Flask App (`app2`)](./12-coding-agent/created_by_agent/app2)
+
+https://github.com/user-attachments/assets/7e8ef6b1-4f2b-4cf4-9738-3a236b5c1783
 
 ## Featured Full-Stack & AI Projects (`main` Branch)
 
