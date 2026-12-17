@@ -1,5 +1,5 @@
 # assistant/schemas.py
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -76,3 +76,20 @@ class VoiceAssistantReply(BaseModel):
         max_length=3,
         description="Optional short follow-up prompts in the user's detected language.",
     )
+
+
+def _strip_additional_properties(node: Any) -> Any:
+    if isinstance(node, dict):
+        return {
+            key: _strip_additional_properties(value)
+            for key, value in node.items()
+            if key != "additionalProperties"
+        }
+    if isinstance(node, list):
+        return [_strip_additional_properties(item) for item in node]
+    return node
+
+
+def gemini_json_schema(model_cls: type[BaseModel]) -> dict[str, Any]:
+    """Return JSON schema without additionalProperties, which Gemini API rejects."""
+    return _strip_additional_properties(model_cls.model_json_schema())

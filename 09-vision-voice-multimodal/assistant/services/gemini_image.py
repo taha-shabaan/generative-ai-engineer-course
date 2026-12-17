@@ -1,5 +1,7 @@
 import logging
+from urllib.parse import quote
 
+import requests
 from django.conf import settings
 from google import genai
 from google.genai import errors as genai_errors
@@ -12,6 +14,13 @@ from assistant.services.protocols import GeneratedImageResult
 logger = logging.getLogger(__name__)
 
 ALLOWED_ASPECT_RATIOS = frozenset({"1:1", "16:9", "9:16", "4:3", "3:4"})
+ASPECT_RATIO_DIMENSIONS = {
+    "1:1": (1024, 1024),
+    "16:9": (1280, 720),
+    "9:16": (720, 1280),
+    "4:3": (1024, 768),
+    "3:4": (768, 1024),
+}
 IMAGE_REQUEST_TIMEOUT_MS = 60_000  # Image generation takes ~9s; allow safe headroom
 
 
@@ -83,12 +92,39 @@ class GeminiImageGenerator:
             )
         except genai_errors.APIError as exc:
             logger.warning("Gemini Image API error [%s]: %s", exc.code, exc.message)
-            raise AIServiceError("Image generation is temporarily unavailable. Please try again.") from exc
+            if reference_image is None:
+                return self._generate_with_pollinations(clean_prompt, aspect_ratio)
+            raise AIServiceError(
+                "Conversational image editing requires an active Gemini Image quota (billing enabled)."
+            ) from exc
         except Exception as exc:
             logger.exception("Unexpected error calling Gemini Image API.")
             raise AIServiceError("Failed to generate image due to an unexpected upstream error.") from exc
 
         return self._extract_image(response)
+
+    @staticmethod
+    def _generate_with_pollinations(prompt: str, aspect_ratio: str) -> GeneratedImageResult:
+        """Free text-to-image fallback when Gemini Image quota is unavailable (e.g. Free Tier)."""
+        width, height = ASPECT_RATIO_DIMENSIONS.get(aspect_ratio, (1024, 1024))
+        url = (
+            f"https://image.pollinations.ai/prompt/{quote(prompt, safe='')}"
+            f"?width={width}&height={height}&nologo=true"
+        )
+        try:
+            resp = requests.get(url, timeout=45)
+            resp.raise_for_status()
+            content_type = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+            if not content_type.startswith("image/") or not resp.content:
+                raise ValueError(f"Unexpected response content-type: {content_type!r}")
+            return GeneratedImageResult(
+                image_bytes=resp.content,
+                mime_type=content_type,
+                caption=prompt,
+            )
+        except Exception as exc:
+            logger.warning("Pollinations image fallback failed: %s", exc)
+            raise AIServiceError("Image generation is temporarily unavailable. Please try again.") from exc
 
     @staticmethod
     def _extract_image(response: types.GenerateContentResponse) -> GeneratedImageResult:

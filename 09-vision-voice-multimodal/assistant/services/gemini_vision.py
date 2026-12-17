@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from assistant.exceptions import AIServiceError
 from assistant.media import ValidatedImage
-from assistant.schemas import VisionAnalysisCard
+from assistant.schemas import VisionAnalysisCard, gemini_json_schema
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +81,7 @@ class GeminiVisionAnalyzer:
                 config=types.GenerateContentConfig(
                     system_instruction=VISION_SYSTEM_INSTRUCTION,
                     response_mime_type="application/json",
-                    response_schema=VisionAnalysisCard,
+                    response_schema=gemini_json_schema(VisionAnalysisCard),
                     temperature=0.2,
                 ),
             )

@@ -1,0 +1,8 @@
+Django==6.1.4
+djangorestframework==3.18.3
+django-environ==0.14.0
+google-genai==3.8.0
+pydantic==2.14.4
+Pillow==13.0.0
+requests==2.34.2
+gTTS==2.5.4

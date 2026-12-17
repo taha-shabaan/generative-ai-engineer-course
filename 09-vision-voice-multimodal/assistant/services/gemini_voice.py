@@ -1,6 +1,7 @@
 # assistant/services/gemini_voice.py
 import io
 import logging
+import subprocess
 import wave
 
 from django.conf import settings
@@ -11,7 +12,7 @@ from pydantic import ValidationError
 
 from assistant.exceptions import AIServiceError
 from assistant.media import ValidatedAudio
-from assistant.schemas import VoiceAssistantReply
+from assistant.schemas import VoiceAssistantReply, gemini_json_schema
 from assistant.services.protocols import SynthesizedAudio
 
 logger = logging.getLogger(__name__)
@@ -104,7 +105,7 @@ class GeminiVoiceResponder:
                 config=types.GenerateContentConfig(
                     system_instruction=VOICE_SYSTEM_INSTRUCTION,
                     response_mime_type="application/json",
-                    response_schema=VoiceAssistantReply,
+                    response_schema=gemini_json_schema(VoiceAssistantReply),
                     temperature=0.3,
                 ),
             )
@@ -175,8 +176,12 @@ class GeminiSpeechSynthesizer:
                 ),
             )
         except genai_errors.APIError as exc:
-            logger.warning("Gemini TTS API error [%s]: %s", exc.code, exc.message)
-            raise AIServiceError("Voice synthesis is temporarily unavailable.") from exc
+            logger.warning(
+                "Gemini TTS API error [%s]: %s; falling back to gTTS.",
+                exc.code,
+                exc.message,
+            )
+            return self._synthesize_with_gtts(clean_text, language)
         except Exception as exc:
             logger.exception("Unexpected error calling Gemini TTS API.")
             raise AIServiceError("Failed to synthesize speech audio.") from exc
@@ -187,3 +192,40 @@ class GeminiSpeechSynthesizer:
                 return SynthesizedAudio(audio_bytes=wav_bytes, mime_type="audio/wav")
 
         raise AIServiceError("TTS model did not return audio data.")
+
+    @staticmethod
+    def _synthesize_with_gtts(text: str, language: str) -> SynthesizedAudio:
+        """Fallback TTS using gTTS + ffmpeg when Gemini TTS is unavailable on the API key."""
+        try:
+            from gtts import gTTS
+
+            mp3_buf = io.BytesIO()
+            lang_code = "ar" if language.lower().startswith("ar") else "en"
+            gTTS(text=text, lang=lang_code).write_to_fp(mp3_buf)
+            proc = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-f",
+                    "mp3",
+                    "-i",
+                    "pipe:0",
+                    "-ar",
+                    str(PCM_SAMPLE_RATE_HZ),
+                    "-ac",
+                    str(PCM_CHANNELS),
+                    "-f",
+                    "wav",
+                    "pipe:1",
+                ],
+                input=mp3_buf.getvalue(),
+                capture_output=True,
+                timeout=20,
+                check=True,
+            )
+            if not proc.stdout:
+                raise ValueError("ffmpeg produced empty WAV output.")
+            return SynthesizedAudio(audio_bytes=proc.stdout, mime_type="audio/wav")
+        except Exception as exc:
+            logger.warning("gTTS fallback failed: %s", exc)
+            raise AIServiceError("Voice synthesis is temporarily unavailable.") from exc
