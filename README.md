@@ -23,10 +23,10 @@ A hands-on portfolio of **Full-Stack & AI Engineering** projects built in Python
 
 ### Individual Project Demos
 
-| Weather AI Agent (`05-flask-chat-app`) | Sandboxed Coding Agent (`12-coding-agent`) |
-|---|---|
-| <img src="./asset/weather-ai-agent-demo.gif" alt="Weather AI Agent Demo" width="380" /> | <img src="./asset/coding-agent-demo.gif" alt="Sandboxed Coding Agent Demo" width="380" /> |
-| [Watch Weather Agent Video (MP4)](./asset/weather-ai-agent-demo.mp4) • [Static Screenshot](./asset/flask-chat-demo.png) | [Watch Coding Agent Video (MP4)](./asset/coding-agent-demo.mp4) • [Live Generated Flask App (`app2`)](./12-coding-agent/created_by_agent/app2) |
+| Weather AI Agent (`05-flask-chat-app`) | Multimodal Assistant (`09-vision-voice-multimodal`) | Sandboxed Coding Agent (`12-coding-agent`) |
+|---|---|---|
+| <img src="./asset/weather-ai-agent-demo.gif" alt="Weather AI Agent Demo" width="260" /> | <img src="./asset/multimodal-assistant-demo.gif" alt="Multimodal Vision, Image Gen & Voice Demo" width="260" /> | <img src="./asset/coding-agent-demo.gif" alt="Sandboxed Coding Agent Demo" width="260" /> |
+| [Watch Video (MP4)](./asset/weather-ai-agent-demo.mp4) • [Screenshot](./asset/flask-chat-demo.png) | [Watch Video (MP4)](./asset/multimodal-assistant-demo.mp4) • [App Code](./09-vision-voice-multimodal) | [Watch Video (MP4)](./asset/coding-agent-demo.mp4) • [App Code](./12-coding-agent/created_by_agent/app2) |
 
 ## Featured Full-Stack & AI Projects (`main` Branch)
 
