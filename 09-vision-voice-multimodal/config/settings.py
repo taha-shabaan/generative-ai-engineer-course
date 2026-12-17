@@ -29,6 +29,11 @@ GEMINI_VISION_MODEL = env("GEMINI_VISION_MODEL", default="gemini-3.5-flash-lite"
 GEMINI_IMAGE_MODEL = env("GEMINI_IMAGE_MODEL", default="gemini-3.1-flash-image")
 GEMINI_TTS_MODEL = env("GEMINI_TTS_MODEL", default="gemini-2.5-flash-preview-tts")
 GEMINI_TTS_VOICE = env("GEMINI_TTS_VOICE", default="Kore")
+HF_TOKEN = env("HF_TOKEN", default="")
+HF_IMAGE_MODEL = env("HF_IMAGE_MODEL", default="black-forest-labs/FLUX.1-schnell")
+CLOUDFLARE_ACCOUNT_ID = env("CLOUDFLARE_ACCOUNT_ID", default="")
+CLOUDFLARE_API_TOKEN = env("CLOUDFLARE_API_TOKEN", default="")
+CLOUDFLARE_IMAGE_MODEL = env("CLOUDFLARE_IMAGE_MODEL", default="@cf/black-forest-labs/flux-1-schnell")
 
 # Application definition
 
