@@ -30,14 +30,26 @@ def _preview(text: str, limit: int = MAX_PREVIEW_LINES) -> str:
     return "\n".join(lines[:limit]) + f"\n… (+{len(lines) - limit} more lines)"
 
 
-def stream_updates(agent: Any, prompt: str, *, save_md: str | None = None) -> str:
+def stream_updates(
+    agent: Any,
+    prompt: str,
+    *,
+    thread_id: str | None = None,
+    save_md: str | None = None,
+) -> str:
     """Minimal CLI renderer for `stream_mode='updates'` with Rich Markdown + optional .md export."""
     console.print(f"\n[bold white]❯[/] {escape(prompt)}\n")
     inputs = {"messages": [{"role": "user", "content": prompt}]}
+    config = {"configurable": {"thread_id": thread_id}} if thread_id else None
     final_md = ""
 
     with console.status("[#d97757]Thinking...[/]", spinner="dots") as status:
-        for chunk in agent.stream(inputs, stream_mode="updates"):
+        stream_iter = (
+            agent.stream(inputs, config, stream_mode="updates")
+            if config is not None
+            else agent.stream(inputs, stream_mode="updates")
+        )
+        for chunk in stream_iter:
             for step, data in chunk.items():
                 for msg in data.get("messages", []):
                     tool_calls = getattr(msg, "tool_calls", None)

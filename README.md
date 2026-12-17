@@ -9,15 +9,15 @@
 
 A hands-on portfolio of **Full-Stack & AI Engineering** projects built in Python—demonstrating how to ship LLMs, tool-calling agents, persistent SQLite/PostgreSQL memory, multimodal vision/voice workflows, and Retrieval-Augmented Generation (RAG) inside real web apps and backend automations.
 
-## Live App Preview (`05-flask-chat-app`)
+## Live Portfolio Demo (`05-flask-chat-app` + `12-coding-agent`)
 
 <p align="center">
-  <img src="./asset/weather-ai-agent-demo.gif" alt="Flask Weather AI Agent Demo (Memory, Location & Live Weather)" width="680" />
+  <img src="./asset/fullstack-ai-agents-demo.gif" alt="Full-Stack AI Agents Demo: Weather AI Agent & Sandboxed Coding Agent" width="720" />
 </p>
 
 <p align="center">
-  <a href="./asset/weather-ai-agent-demo.mp4">Watch Full HD Demo Video (MP4)</a> •
-  <a href="./asset/flask-chat-demo.png">View Static Screenshot</a>
+  <a href="./asset/fullstack-ai-agents-demo.mp4">Watch Full HD Demo Video (MP4)</a> •
+  <a href="./asset/flask-chat-demo.png">View Flask Chat Screenshot</a>
 </p>
 
 ## Featured Full-Stack & AI Projects (`main` Branch)
@@ -28,7 +28,7 @@ A hands-on portfolio of **Full-Stack & AI Engineering** projects built in Python
 | **Multimodal Vision & Voice Assistant** | Full-stack Django app (`config/`, `assistant/`) for image understanding/generation and voice communication | [09-vision-voice-multimodal](./09-vision-voice-multimodal) |
 | **Persistent Agent Memory (SQLite & PostgreSQL)** | Stateful multi-turn agent memory persisted in SQLite (`mainsqlite.py`) and PostgreSQL (`main-postgres.py`) | [04-agent-memory-sqlite-postgres](./04-agent-memory-sqlite-postgres) |
 | **RAG Document Q&A System** | End-to-end Retrieval-Augmented Generation (`rag.py`) for document ingestion, embeddings, and retrieval | [10-rag-system](./10-rag-system) |
-| **Local Coding Agent** | AI coding agent (`coding_agent.py`) that reads and interacts with local files | [12-coding-agent](./12-coding-agent) |
+| **Sandboxed App-Creator Coding Agent** | Modular CLI coding agent (`config.py`, `sandbox.py`, `tools.py`, `agent_style.py`, `coding_agent.py`) with isolated `created_by_agent/appN/` workspaces, surgical `edit_file`, `search_text`, confirmation-gated `run_command`, and 11/11 passing security unit tests | [12-coding-agent](./12-coding-agent) |
 
 ## Additional Agents & Automations
 
