@@ -54,7 +54,10 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'corsheaders',
     'rest_framework',
-    'agents',
+    'identity',
+    'conversations',
+    'workspace',
+    'catalog',
 ]
 
 MIDDLEWARE = [
