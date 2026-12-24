@@ -1,4 +1,4 @@
-.PHONY: help all start dev run run-backend run-frontend test test-backend test-frontend migrate
+.PHONY: help all start dev run run-backend run-frontend test test-backend test-frontend migrate db-up db-down
 
 help:
 	@echo "Available targets:"
@@ -12,6 +12,8 @@ help:
 	@echo "  make test-backend   Run Django system checks and backend tests"
 	@echo "  make test-frontend  Run tsc, eslint/knip, vitest, and vite build"
 	@echo "  make migrate        Run Django database migrations"
+	@echo "  make db-up          Start local Docker Postgres (pgvector) fallback"
+	@echo "  make db-down        Stop local Docker Postgres container"
 
 all: test run
 
@@ -34,10 +36,16 @@ run-frontend:
 test: test-backend test-frontend
 
 test-backend:
-	./.venv/bin/python backend/manage.py check && ./.venv/bin/python backend/manage.py test agents --keepdb
+	./.venv/bin/python backend/manage.py check && ./.venv/bin/python backend/manage.py test identity conversations workspace catalog --keepdb
 
 test-frontend:
 	cd frontend && npx tsc --noEmit && npm run lint && npm test && npm run build
 
 migrate:
 	./.venv/bin/python backend/manage.py migrate
+
+db-up:
+	docker compose up -d db
+
+db-down:
+	docker compose down

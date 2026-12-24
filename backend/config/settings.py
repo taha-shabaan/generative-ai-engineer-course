@@ -102,8 +102,55 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
+def _parse_pg_url(raw_url: str, *, is_test_run: bool) -> dict[str, object]:
+    parsed = urlparse(raw_url)
+    if parsed.scheme not in ('postgres', 'postgresql'):
+        raise ImproperlyConfigured(
+            f'Unsupported database scheme "{parsed.scheme}"; PostgreSQL is required.'
+        )
+
+    host = parsed.hostname or 'localhost'
+    is_local = host in ('127.0.0.1', 'localhost', 'db')
+    default_sslmode = 'disable' if is_local else ('prefer' if (is_test_run and os.environ.get('ENV_TEST_DATABASE_URL')) else 'require')
+    sslmode = os.environ.get('ENV_DB_SSLMODE')
+    if is_local and sslmode == 'require':
+        sslmode = 'disable'
+
+    return {
+        'ENGINE': 'django.db.backends.postgresql',
+        'NAME': unquote(parsed.path.lstrip('/')) or 'postgres',
+        'USER': unquote(parsed.username or ''),
+        'PASSWORD': unquote(parsed.password or ''),
+        'HOST': host,
+        'PORT': str(parsed.port or 5432),
+        'CONN_MAX_AGE': int(os.environ.get('ENV_DB_CONN_MAX_AGE', '0')),
+        'OPTIONS': {
+            'sslmode': sslmode or default_sslmode,
+        },
+    }
+
+
+def _can_connect_postgres(cfg: dict[str, object], timeout_s: int = 3) -> bool:
+    try:
+        import psycopg
+
+        options = cfg.get('OPTIONS') if isinstance(cfg.get('OPTIONS'), dict) else {}
+        with psycopg.connect(
+            dbname=str(cfg['NAME']),
+            user=str(cfg['USER']),
+            password=str(cfg['PASSWORD']),
+            host=str(cfg['HOST']),
+            port=int(str(cfg['PORT'])),
+            sslmode=str(options.get('sslmode', 'prefer')),
+            connect_timeout=timeout_s,
+        ):
+            return True
+    except Exception:
+        return False
+
+
 def _build_postgres_database_config() -> dict[str, object]:
-    """Parse PostgreSQL connection settings from ENV_DATABASE_URL (ADR-0002)."""
+    """Parse PostgreSQL settings with optional local Docker Postgres fallback in DEBUG."""
     is_test_run = len(sys.argv) > 1 and sys.argv[1] == 'test'
     raw_url = (
         (os.environ.get('ENV_TEST_DATABASE_URL') if is_test_run else None)
@@ -112,30 +159,28 @@ def _build_postgres_database_config() -> dict[str, object]:
         or os.environ.get('SUPASE_DB_URL')
         or ''
     ).strip()
-    if not raw_url:
+    local_url = os.environ.get('ENV_LOCAL_DATABASE_URL', '').strip()
+
+    if not raw_url and not local_url:
         raise ImproperlyConfigured(
             'ENV_DATABASE_URL is required; SQLite is prohibited by ADR-0002.'
         )
 
-    parsed = urlparse(raw_url)
-    if parsed.scheme not in ('postgres', 'postgresql'):
-        raise ImproperlyConfigured(
-            f'Unsupported database scheme "{parsed.scheme}"; PostgreSQL is required.'
-        )
+    if not raw_url and local_url:
+        return _parse_pg_url(local_url, is_test_run=is_test_run)
 
-    default_sslmode = 'prefer' if (is_test_run and os.environ.get('ENV_TEST_DATABASE_URL')) else 'require'
-    return {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': unquote(parsed.path.lstrip('/')) or 'postgres',
-        'USER': unquote(parsed.username or ''),
-        'PASSWORD': unquote(parsed.password or ''),
-        'HOST': parsed.hostname or 'localhost',
-        'PORT': str(parsed.port or 5432),
-        'CONN_MAX_AGE': int(os.environ.get('ENV_DB_CONN_MAX_AGE', '0')),
-        'OPTIONS': {
-            'sslmode': os.environ.get('ENV_DB_SSLMODE', default_sslmode),
-        },
-    }
+    primary = _parse_pg_url(raw_url, is_test_run=is_test_run)
+    if DEBUG and not is_test_run and local_url and not _can_connect_postgres(primary):
+        fallback = _parse_pg_url(local_url, is_test_run=is_test_run)
+        if _can_connect_postgres(fallback):
+            print(
+                f'[db-fallback] Primary DB ({primary["HOST"]}) unreachable; '
+                f'using local Postgres ({fallback["HOST"]}:{fallback["PORT"]}/{fallback["NAME"]}).',
+                file=sys.stderr,
+            )
+            return fallback
+
+    return primary
 
 
 DATABASES = {
